@@ -152,13 +152,16 @@
     const typing = Boolean(String(state.text || "").trim());
     return `<div class="empty-card" data-typing="${typing}" role="img" aria-label="아직 열리지 않은 오늘의 카드"><div class="empty-top"><span class="empty-meta">오늘의 모먼트</span><span class="empty-meta">${E(state.date)}</span></div><div class="empty-art" aria-hidden="true"><span class="empty-spark s1">✦</span><span class="empty-spark s2">✧</span><span class="empty-spark s3">✦</span><img class="empty-silhouette" src="${objectAssets.heart}" alt=""></div><span class="empty-dots" aria-hidden="true">○ ○ ○</span><div class="empty-bottom"><h2>오늘의 기록을<br>기다리고 있어요</h2><p class="empty-hint">${emptyHint(typing)}</p></div></div>`;
   }
-  // Shared artwork for cards, archive thumbnails, catalog and PNG export (2026-11-22): the Figma
-  // "character · 블롭" (blob-art.js) in the emotion's deep card color. Emotions differ by color only;
-  // the old 3D bunny PNGs and the neutral corner badges are gone.
+  // Legacy and offline demo records use the Figma character.
   let blobSeq = 0;
   function characterSVG(type, attrs = "") {
     const emotion = CardexCore.type(type);
     return MomentBlob.blobSVG({ color: cardPalette(emotion.id).deep, uid: "cb" + (++blobSeq), attrs, character: emotion.id });
+  }
+  function fullCardAsset(card) {
+    if (!serverMode || !card.cardKey) return null;
+    const asset = MomentBackend.resolveCardAsset({ cardKey: card.cardKey });
+    return asset.kind === "full_card" && asset.href ? asset : null;
   }
   // Soft UI v1.1 moment card (Figma "Moment Card", 5:7): MOMENT CARD header with stage dots,
   // a glass window holding the character, and an info band (Emotion · name · first line ·
@@ -221,6 +224,21 @@
       ? name + " · " + parent + " · " + card.stage + "단계 · 분류 확률 " + Math.round(card.score * 100) + "%" + (card.ties.length > 1 ? " · 공동 최다" : "") + " · 감정의 강도를 뜻하지 않아요"
       : card.status === "pending" ? "봉인된 카드 · 감정 읽기가 준비되면 열려요" : card.status === "blank" ? "빈 카드 · 뚜렷한 대표 감정이 없는 기록이에요" : "분석 실패 · 기록은 그대로 읽을 수 있어요";
     const example = state.mode === "example" ? " · 예시 · 실제 입력 분석 아님" : "";
+    const svgStart = '<svg xmlns="http://www.w3.org/2000/svg" width="' + CARD_W + '" height="' + CARD_H + '" viewBox="0 0 ' + CARD_W + ' ' + CARD_H + '" role="img" aria-label="' + E(card.status === "pending" ? "봉인된 감정 카드" : name + " 감정 카드") + '" class="art-card" data-card-record="' + E(record?.id || "") + '" data-card-snippet="' + snippet + '" data-card-name="' + showName + '" data-card-status="' + card.status + '"' + (ready ? ' data-card-type="' + card.type + '" data-card-stage="' + card.stage + '"' : "") + '>'
+      + '<desc>' + E(summary + example) + '</desc>';
+    const asset = fullCardAsset(card);
+    if (asset) {
+      return svgStart + `
+        <image data-card-key="${E(asset.cardKey)}" href="${E(asset.href)}" width="${CARD_W}" height="${CARD_H}" preserveAspectRatio="xMidYMid meet"/>
+        <g fill="#302621" font-family="Moment Sans, sans-serif">
+          <text x="455" y="144" text-anchor="middle" dominant-baseline="middle" font-size="58" font-weight="800">${E(showName ? name : "오늘의 카드")}</text>
+          <text x="110" y="1190" font-size="42" font-weight="700">${card.stage}단계</text>
+          <text x="970" y="1190" text-anchor="end" font-size="38" font-weight="700">${cardNumber(card.type, card.stage)}</text>
+          ${snippet ? `<text x="110" y="1280" font-size="42">${E(firstLine(record?.text, 14))}</text>` : ""}
+          <text x="110" y="1370" font-size="32">${state.mode === "example" ? "예시" : ""}</text>
+          <text x="970" y="1370" text-anchor="end" font-size="36">${E(date)}</text>
+        </g></svg>`;
+    }
     const art = ready
       // Figma glass-window proportions: floor shadow (.35, blur 3.9 → 13.2 at 1080) and the blob frame at 63% of the window.
       ? '<ellipse cx="540" cy="927.2" rx="210.7" ry="32.2" fill="' + c.deep + '" opacity=".35" filter="url(#' + uid + '-floor)"/>' + characterSVG(card.type, 'x="180.2" y="236.1" width="719.8" height="719.8"')
@@ -235,8 +253,7 @@
       : '<text x="96" y="1206" ' + CARD_FONT + ' font-weight="500" font-size="34" fill="#111114" fill-opacity=".5">' + (sealed ? "봉인된 카드" : "잠긴 카드") + '</text>'
         + '<text x="96" y="1292" font-weight="800" font-size="76" fill="#111114" fill-opacity=".72">' + E(card.status === "pending" ? "감정 읽기 전" : name) + '</text>'
         + '<text x="984" y="1366" text-anchor="end" ' + CARD_FONT + ' font-weight="500" font-size="32" fill="#111114" fill-opacity=".5">' + E(date) + '</text>';
-    return '<svg xmlns="http://www.w3.org/2000/svg" width="' + CARD_W + '" height="' + CARD_H + '" viewBox="0 0 ' + CARD_W + ' ' + CARD_H + '" role="img" aria-label="' + E(card.status === "pending" ? "봉인된 감정 카드" : name + " 감정 카드") + '" class="art-card" data-card-record="' + E(record?.id || "") + '" data-card-snippet="' + snippet + '" data-card-name="' + showName + '" data-card-status="' + card.status + '"' + (ready ? ' data-card-type="' + card.type + '" data-card-stage="' + card.stage + '"' : "") + '>'
-      + '<desc>' + E(summary + example) + '</desc>'
+    return svgStart
       + '<defs><linearGradient id="' + uid + '-bg" x1="0" y1="0" x2=".85" y2="1"><stop offset="0" stop-color="' + c.mix + '"/><stop offset=".55" stop-color="' + c.base + '"/><stop offset="1" stop-color="' + c.base + '"/></linearGradient>'
       + '<linearGradient id="' + uid + '-glass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity=".55"/><stop offset="1" stop-color="#ffffff" stop-opacity=".12"/></linearGradient>'
       + '<filter id="' + uid + '-floor" x="280" y="860" width="520" height="135" filterUnits="userSpaceOnUse"><feGaussianBlur stdDeviation="13.2"/></filter>'
@@ -263,10 +280,15 @@
     // A pending record is a sealed letter (2026-11-24); blank and failed cards keep the locked "?".
     if (card.status === "pending") return '<span class="mini-card is-locked is-sealed" data-grade="' + grade + '" aria-hidden="true"><span class="mc-head">MOMENT CARD</span><span class="mc-window"><span class="mc-envelope"><i class="mc-flap"></i><i class="mc-seal"></i></span></span><span class="mc-band"><small>봉인된 카드</small><strong>감정 읽기 전</strong></span></span>';
     if (card.status !== "ready") return lockedMiniCard(card.status === "blank" ? "빈 카드" : "분석 실패", grade);
+    const asset = fullCardAsset(card);
+    const miniStart = '<span class="mini-card"' + gradeAttrs(card) + ' data-type="' + card.type + '" data-stage="' + card.stage + '"';
+    if (asset) {
+      return miniStart + ` aria-hidden="true"><img class="mc-full-card" src="${E(asset.href)}" data-card-key="${E(asset.cardKey)}" alt=""></span>`;
+    }
     const key = card.type.replace("_", "-");
     let dots = "";
     for (const i of [1, 2, 3]) dots += i <= card.stage ? '<b class="on"></b>' : "<b></b>";
-    return '<span class="mini-card"' + gradeAttrs(card) + ' data-type="' + card.type + '" data-stage="' + card.stage + '" style="--mc-base:var(--card-base-' + key + ');--mc-mix:var(--card-mix-' + key + ');--mc-deep:var(--card-deep-' + key + ')" aria-hidden="true">'
+    return miniStart + ' style="--mc-base:var(--card-base-' + key + ');--mc-mix:var(--card-mix-' + key + ');--mc-deep:var(--card-deep-' + key + ')" aria-hidden="true">'
       + '<span class="mc-head">MOMENT CARD<i class="mc-dots">' + dots + '</i></span>'
       + '<span class="mc-window">' + characterSVG(card.type, `class="${characterClass}"`) + '</span>'
       + '<span class="mc-band"><small>Emotion</small><strong>' + E(CardexCore.type(card.type).name) + '</strong><em>' + cardNumber(card.type, card.stage) + '</em></span></span>';
@@ -703,42 +725,15 @@
       if (state.busy) return;
       state.busy = true;
       render();
-      let url;
       try {
-        const svg = cardSVG(currentRecord(), { snippet: false });
-        await document.fonts.ready;
-        url = URL.createObjectURL(
-          new Blob([svg], { type: "image/svg+xml;charset=utf-8" }),
-        );
-        const img = new Image();
-        await new Promise((resolve, reject) => {
-          img.onload = resolve;
-          img.onerror = () =>
-            reject(Error("이미지를 만들지 못했어요. 다시 시도해 주세요."));
-          img.src = url;
-        });
-        const canvas = document.createElement("canvas");
-        canvas.width = CARD_W;
-        canvas.height = CARD_H;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) throw Error("이 브라우저에서는 이미지 저장이 어려워요.");
-        ctx.drawImage(img, 0, 0);
-        const blob = await new Promise((resolve) =>
-          canvas.toBlob(resolve, "image/png"),
-        );
-        if (!blob) throw Error("이미지를 만들지 못했어요.");
-        const downloadURL = URL.createObjectURL(blob);
-        const anchor = document.createElement("a");
-        anchor.href = downloadURL;
-        anchor.download = `moment-${currentRecord().id}-${currentRecord().recordDate}.png`;
-        anchor.click();
-        setTimeout(() => URL.revokeObjectURL(downloadURL), 10000);
+        const record = currentRecord();
+        const blob = await svgToPNG(cardSVG(record, { snippet: false }), CARD_W, CARD_H);
+        downloadBlob(blob, `moment-${record.id}-${record.recordDate}.png`);
         state.status = state.mode === "example" ? "예시 이미지 다운로드를 요청했어요." : "카드 이미지 다운로드를 요청했어요.";
       } catch (e) {
         state.error = true;
         state.status = e.message;
       } finally {
-        if (url) URL.revokeObjectURL(url);
         state.busy = false;
       }
     }
@@ -927,7 +922,7 @@
     document.getElementById("announcer").textContent="화면 디자인을 적용했어요.";
   });
   render();
-  void (serverMode ? accountRestore() : restore());
+  void (serverMode ? MomentBackend.loadCardManifest().then(accountRestore) : restore());
   window.DiaryReview = Object.freeze({
     getState: () => structuredClone(state),
     isReady: () => !loading,

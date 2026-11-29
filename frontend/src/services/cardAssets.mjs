@@ -183,6 +183,19 @@ export async function loadCardManifest({
   }
 }
 
+export async function assetToDataUri(url) {
+  if (!url || url.startsWith("data:")) return url;
+  const response = await fetch(url);
+  if (!response.ok) throw new Error("카드 이미지를 불러오지 못했어요.");
+  const blob = await response.blob();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("카드 이미지를 인코딩하지 못했어요."));
+    reader.readAsDataURL(blob);
+  });
+}
+
 /**
  * Resolves card or character image href and rendering metadata via the
  * manifest-driven card_key lookup table instead of ad-hoc path concatenation.

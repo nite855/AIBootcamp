@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
-const { mkdtempSync } = require("node:fs");
+const { mkdtempSync, readFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
 
@@ -63,6 +63,58 @@ const path = require("node:path");
     const collection = await page.evaluate(() => MomentBackend.fetchCollectedCards());
     assert(collection.cards.some(card => card.card_key === saved.analysis.card_key && card.record_ids.includes(saved.id)));
     assert.equal(saved.analysis.card_policy_version, "card-stage-strict-gt-v1");
+
+    const manifestResponse = await page.request.get(new URL("/assets/cards/manifest.json", page.url()).href);
+    assert.equal(manifestResponse.ok(), true);
+    const manifest = await manifestResponse.json();
+    const artwork = manifest.cards.find(card => card.card_key === saved.analysis.card_key);
+    assert.equal(artwork?.kind, "full_card");
+    const cardImage = page.locator(".flip-front .art-card image[data-card-key]");
+    assert.equal(await cardImage.getAttribute("data-card-key"), artwork.card_key);
+    assert.equal(await cardImage.getAttribute("href"), artwork.src);
+    const artworkResponse = await page.request.get(new URL(artwork.src, page.url()).href);
+    assert.equal(artworkResponse.ok(), true);
+    assert.match(artworkResponse.headers()["content-type"], /^image\/png/);
+
+    await page.locator("#celebrate-dialog[open] .celebrate-close").click({ timeout: 10000 });
+    await page.screenshot({ path: path.join(evidence, "analyzed-card.png") });
+    await page.locator("[popovertarget=card-more]").click();
+    const downloading = page.waitForEvent("download");
+    await page.locator("[data-action=download]").click();
+    const exported = readFileSync(await (await downloading).path());
+    assert.equal(exported.readUInt32BE(16), 1080);
+    assert.equal(exported.readUInt32BE(20), 1512);
+    const maxPixelDifference = await page.evaluate(async ({ src, encoded }) => {
+      const [source, result] = await Promise.all(
+        [src, "data:image/png;base64," + encoded].map(async url =>
+          createImageBitmap(await (await fetch(url)).blob()),
+        ),
+      );
+      const canvas = document.createElement("canvas");
+      canvas.width = result.width;
+      canvas.height = result.height;
+      const ctx = canvas.getContext("2d");
+      const getPixel = x => ctx.getImageData(x, 756, 1, 1).data;
+      const xs = [320, 540, 760];
+      const fit = Math.min(canvas.width / source.width, canvas.height / source.height);
+      const width = source.width * fit, height = source.height * fit;
+      ctx.drawImage(source, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
+      const expected = xs.map(getPixel);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(result, 0, 0);
+      return Math.max(...xs.flatMap((x, index) =>
+        Array.from(getPixel(x), (channel, i) => Math.abs(channel - expected[index][i])),
+      ));
+    }, { src: artwork.src, encoded: exported.toString("base64") });
+    assert(maxPixelDifference < 24, "export retains the provided card artwork");
+    await page.locator("[data-action=share]").click();
+    assert.equal(await page.locator(".share-art image[data-card-key]").getAttribute("href"), artwork.src);
+    await page.locator("[data-action=share-close]").click();
+    await page.locator(".card-info-actions [data-action=card-catalog]").click();
+    const catalogImage = page.locator(`.slot img[data-card-key="${artwork.card_key}"]`);
+    assert.equal(await catalogImage.getAttribute("src"), artwork.src);
+    console.log("PASS: analyzed card key resolves to the provided PNG in the card, catalog, share preview, and export");
+
     await page.reload();
     await page.waitForFunction(
       () =>

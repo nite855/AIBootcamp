@@ -1,6 +1,6 @@
 import { CardexCore, DiaryCards } from "../domain/index.js";
 import { OBJECT_ASSETS } from "./assets.js";
-import { resolveCardAsset } from "./cardAssets.mjs";
+import { assetToDataUri, resolveCardAsset } from "./cardAssets.mjs";
 
 const escapeXML = (value) => CardexCore.escapeHTML(value);
 
@@ -46,19 +46,6 @@ export function getNeutralMarkPaths(type) {
     neu_4: `<g transform="translate(-2 3) scale(.8)">${question}</g><g transform="translate(9 3) scale(.8)">${exclamation}</g>`,
   };
   return marks[type] || "";
-}
-
-async function assetToDataUri(url) {
-  if (!url || url.startsWith("data:")) return url;
-  const response = await fetch(url);
-  if (!response.ok) throw new Error("카드 캐릭터 자산을 불러오지 못했어요.");
-  const blob = await response.blob();
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error("카드 이미지를 인코딩하지 못했어요."));
-    reader.readAsDataURL(blob);
-  });
 }
 
 export function characterSVGString(

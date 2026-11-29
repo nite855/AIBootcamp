@@ -323,6 +323,13 @@ function sharePanel() {
     <div class="share-actions">${btn("share-download", "이미지로 저장", "primary", state.busy ? "disabled" : "")}${btn("share-story", "인스타그램 스토리로 공유", "secondary", state.busy ? "disabled" : "")}${btn("share-link", "앱 주소 복사", "secondary", 'aria-describedby="share-link-note"')}</div><p class="share-link-note" id="share-link-note">앱 주소만 복사돼요 · 받는 사람에게 내 카드나 기록은 보이지 않아요</p><div class="share-foot"><small>${canDeviceShare() ? "스토리는 기기 공유 창으로 보내요." : "스토리 이미지는 저장한 뒤 인스타그램에서 올려 주세요."}</small>${btn("share-close", "닫기", "quiet")}</div></section></div></section>`;
 }
 async function svgToPNG(svg, width, height) {
+  // A standalone SVG loaded into <img> cannot load external card artwork.
+  if (svg.includes("<image data-card-key=")) {
+    const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
+    const artwork = doc.querySelector("image[data-card-key]");
+    artwork.setAttribute("href", await MomentBackend.assetToDataUri(artwork.getAttribute("href")));
+    svg = new XMLSerializer().serializeToString(doc);
+  }
   await document.fonts.ready;
   const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }));
   try {

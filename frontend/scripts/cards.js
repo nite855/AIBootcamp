@@ -26,7 +26,7 @@
       const ties = C.IDS.filter(id => a.probabilities[id] === score);
       if (stage !== a.card_stage || ties[0] !== a.dominant_emotion)
         return { status: 'error', stage: 0 };
-      return { recordId: record.id, status: 'ready', type: ties[0], ties, score, stage };
+      return { recordId: record.id, status: 'ready', type: ties[0], ties, score, stage, cardKey: a.card_key };
     }
     const ties = C.IDS.filter((id) => a.probabilities[id] === score);
     return {

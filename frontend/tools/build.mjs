@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build as buildLibrary } from "vite";
 import { buildTokens } from "./build-tokens.mjs";
@@ -94,6 +94,7 @@ if (!bridgeCode) throw Error("Backend bridge bundle is empty");
 shell = shell.replace("<body>", () => "<body>\n<script>" + safe(bridgeCode) + "</script>");
 await writeFile(new URL("index.html", base), shell);
 await mkdir(new URL("dist/", base), { recursive: true });
+await cp(new URL("public/assets/cards/", base), new URL("dist/assets/cards/", base), { recursive: true });
 await writeFile(new URL("dist/index.html", base), shell);
 console.log(
   "Built 오늘의 모먼트 standalone HTML (" +
