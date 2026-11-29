@@ -2,7 +2,9 @@
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from backend.app.api.deps import require_active_consents
 from backend.app.db.models import User
@@ -42,6 +44,10 @@ def _error_response(exc: RecordServiceError) -> JSONResponse:
     )
 
 
+def _conflict_response(detail: str, code: str) -> JSONResponse:
+    return JSONResponse(status_code=409, content={"detail": detail, "code": code})
+
+
 @router.get("/records", response_model=RecordListResponse)
 def get_records(
     current_user: User = Depends(require_active_consents),
@@ -61,6 +67,15 @@ def post_record(
     except RecordServiceError as exc:
         db.rollback()
         return _error_response(exc)
+    except StaleDataError:
+        db.rollback()
+        return _conflict_response(
+            "기록이 변경됐어요. 현재 내용을 보관하고 다시 불러와 주세요.",
+            "RECORD_VERSION_CONFLICT",
+        )
+    except IntegrityError:
+        db.rollback()
+        return _conflict_response("이미 존재하는 기록 식별자입니다.", "DUPLICATE_RECORD_ID")
 
 
 @router.post("/records/import", response_model=RecordImportResponse)
@@ -74,6 +89,12 @@ def post_import_records(
     except RecordServiceError as exc:
         db.rollback()
         return _error_response(exc)
+    except IntegrityError:
+        db.rollback()
+        return _conflict_response(
+            "동시에 같은 식별자의 기록이 저장되어 가져오기를 완료하지 못했습니다.",
+            "DUPLICATE_RECORD_ID",
+        )
 
 
 @router.put("/records/{record_id}", response_model=DiaryRecordOut)
@@ -88,6 +109,12 @@ def put_record(
     except RecordServiceError as exc:
         db.rollback()
         return _error_response(exc)
+    except StaleDataError:
+        db.rollback()
+        return _conflict_response(
+            "기록이 변경됐어요. 현재 내용을 보관하고 다시 불러와 주세요.",
+            "RECORD_VERSION_CONFLICT",
+        )
 
 
 @router.patch("/records/{record_id}/favorite", response_model=DiaryRecordOut)
@@ -102,6 +129,12 @@ def patch_record_favorite(
     except RecordServiceError as exc:
         db.rollback()
         return _error_response(exc)
+    except StaleDataError:
+        db.rollback()
+        return _conflict_response(
+            "기록이 변경됐어요. 현재 내용을 보관하고 다시 불러와 주세요.",
+            "RECORD_VERSION_CONFLICT",
+        )
 
 
 @router.get("/records/{record_id}/delete-impact", response_model=RecordDeleteImpactResponse)
@@ -151,6 +184,12 @@ def remove_record(
     except RecordServiceError as exc:
         db.rollback()
         return _error_response(exc)
+    except StaleDataError:
+        db.rollback()
+        return _conflict_response(
+            "기록이 변경됐어요. 현재 내용을 보관하고 다시 불러와 주세요.",
+            "RECORD_VERSION_CONFLICT",
+        )
 
 
 @router.get("/cards", response_model=CollectedCardsResponse)

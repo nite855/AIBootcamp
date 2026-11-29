@@ -1,9 +1,12 @@
 """Account-scoped persistence for diary records, emotion analysis snapshots, and collected cards."""
 
 from datetime import date, datetime, timezone
+import uuid
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from backend.app.core.config import get_settings
 from backend.app.core.security import utc_now
@@ -39,6 +42,47 @@ class RecordServiceError(ValueError):
         self.status_code = status_code
         self.code = code
         self.extra = extra or {}
+
+
+def _resolve_user_id(user_or_id: User | uuid.UUID) -> uuid.UUID:
+    return user_or_id.id if isinstance(user_or_id, User) else user_or_id
+
+
+def _lock_user(db: Session, user_or_id: User | uuid.UUID) -> uuid.UUID:
+    """Acquire per-account pessimistic lock (level 1 of User -> DiaryRecord -> CollectedCard)."""
+    user_id = _resolve_user_id(user_or_id)
+    locked_id = db.scalar(
+        select(User.id)
+        .where(
+            User.id == user_id,
+            User.is_active.is_(True),
+            User.deleted_at.is_(None),
+        )
+        .with_for_update()
+    )
+    if locked_id is None:
+        raise RecordServiceError(401, "ACCOUNT_INACTIVE", "유효하지 않은 계정입니다.")
+    return user_id
+
+
+def _commit_or_conflict(
+    db: Session,
+    *,
+    integrity_code: str = "DUPLICATE_RECORD_ID",
+    integrity_message: str = "동시에 같은 식별자의 데이터가 변경되어 요청을 완료하지 못했습니다. 다시 시도해 주세요.",
+) -> None:
+    try:
+        db.commit()
+    except StaleDataError as exc:
+        db.rollback()
+        raise RecordServiceError(
+            409,
+            "RECORD_VERSION_CONFLICT",
+            "기록이 변경됐어요. 현재 내용을 보관하고 다시 불러와 주세요.",
+        ) from exc
+    except IntegrityError as exc:
+        db.rollback()
+        raise RecordServiceError(409, integrity_code, integrity_message) from exc
 
 
 def _clear_analysis_fields(row: DiaryRecord) -> None:
@@ -104,26 +148,55 @@ def serialize_record(row: DiaryRecord) -> DiaryRecordOut:
     )
 
 
+def _query_matching_card_records(
+    db: Session, user_id: object, card_key: str
+) -> list[DiaryRecord]:
+    return list(
+        db.scalars(
+            select(DiaryRecord)
+            .where(
+                DiaryRecord.user_id == user_id,
+                DiaryRecord.analysis_status == "valid",
+                DiaryRecord.card_key == card_key,
+            )
+            .order_by(DiaryRecord.created_at.asc(), DiaryRecord.id.asc())
+            .execution_options(populate_existing=True)
+        ).all()
+    )
+
+
+def _apply_collected_card_fields(
+    card: CollectedCard,
+    *,
+    emotion_id: str,
+    card_stage: int,
+    matching_records: list[DiaryRecord],
+) -> None:
+    first_rec = matching_records[0]
+    last_rec = matching_records[-1]
+    card.emotion_id = emotion_id
+    card.card_stage = card_stage
+    card.first_record_id = first_rec.id
+    card.last_record_id = last_rec.id
+    card.collect_count = len(matching_records)
+    card.first_collected_at = first_rec.created_at
+    card.last_collected_at = last_rec.updated_at
+
+
 def recompute_collected_card(db: Session, user_id: object, card_key: str | None) -> bool:
     """Recompute collected_cards row for (user_id, card_key); returns True if relocked/deleted."""
     if not card_key:
         return False
 
-    matching_records = db.scalars(
-        select(DiaryRecord)
-        .where(
-            DiaryRecord.user_id == user_id,
-            DiaryRecord.analysis_status == "valid",
-            DiaryRecord.card_key == card_key,
-        )
-        .order_by(DiaryRecord.created_at.asc(), DiaryRecord.id.asc())
-    ).all()
-
+    matching_records = _query_matching_card_records(db, user_id, card_key)
     existing = db.scalar(
-        select(CollectedCard).where(
+        select(CollectedCard)
+        .where(
             CollectedCard.user_id == user_id,
             CollectedCard.card_key == card_key,
         )
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
 
     if not matching_records:
@@ -135,31 +208,50 @@ def recompute_collected_card(db: Session, user_id: object, card_key: str | None)
 
     emotion_id, stage_str = card_key.split(":", 1)
     card_stage = int(stage_str)
-    first_rec = matching_records[0]
-    last_rec = matching_records[-1]
 
     if existing is None:
-        existing = CollectedCard(
-            user_id=user_id,
+        candidate = CollectedCard(
+            user_id=user_id,  # type: ignore[arg-type]
             card_key=card_key,
             emotion_id=emotion_id,
             card_stage=card_stage,
-            first_record_id=first_rec.id,
-            last_record_id=last_rec.id,
+            first_record_id=matching_records[0].id,
+            last_record_id=matching_records[-1].id,
             collect_count=len(matching_records),
-            first_collected_at=first_rec.created_at,
-            last_collected_at=last_rec.updated_at,
+            first_collected_at=matching_records[0].created_at,
+            last_collected_at=matching_records[-1].updated_at,
         )
-        db.add(existing)
-    else:
-        existing.emotion_id = emotion_id
-        existing.card_stage = card_stage
-        existing.first_record_id = first_rec.id
-        existing.last_record_id = last_rec.id
-        existing.collect_count = len(matching_records)
-        existing.first_collected_at = first_rec.created_at
-        existing.last_collected_at = last_rec.updated_at
+        try:
+            with db.begin_nested():
+                db.add(candidate)
+                db.flush()
+            return False
+        except IntegrityError:
+            matching_records = _query_matching_card_records(db, user_id, card_key)
+            existing = db.scalar(
+                select(CollectedCard)
+                .where(
+                    CollectedCard.user_id == user_id,
+                    CollectedCard.card_key == card_key,
+                )
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if not matching_records:
+                if existing is not None:
+                    db.delete(existing)
+                    db.flush()
+                    return True
+                return False
+            if existing is None:
+                raise
 
+    _apply_collected_card_fields(
+        existing,
+        emotion_id=emotion_id,
+        card_stage=card_stage,
+        matching_records=matching_records,
+    )
     db.flush()
     return False
 
@@ -178,10 +270,14 @@ def list_records(db: Session, user: User) -> RecordListResponse:
     )
 
 
-def _get_user_record(db: Session, user: User, client_record_id: str) -> DiaryRecord:
+def _get_user_record(
+    db: Session, user_or_id: User | uuid.UUID, client_record_id: str
+) -> DiaryRecord:
+    user_id = _resolve_user_id(user_or_id)
     row = db.scalar(
-        select(DiaryRecord).where(
-            DiaryRecord.user_id == user.id,
+        select(DiaryRecord)
+        .where(
+            DiaryRecord.user_id == user_id,
             DiaryRecord.client_record_id == client_record_id,
         )
         .with_for_update()
@@ -192,21 +288,63 @@ def _get_user_record(db: Session, user: User, client_record_id: str) -> DiaryRec
     return row
 
 
-def _check_record_date(db: Session, user: User, record_date: date, record_id: str) -> None:
-    existing = db.scalar(select(DiaryRecord.id).where(
-        DiaryRecord.user_id == user.id,
-        DiaryRecord.record_date == record_date,
-        DiaryRecord.client_record_id != record_id,
-    ).limit(1))
+def verify_record_for_analysis(
+    db: Session,
+    user_or_id: User | uuid.UUID,
+    *,
+    client_record_id: str,
+    expected_version: int,
+    expected_text: str,
+) -> None:
+    """Validate target record before ML inference without holding row locks across inference."""
+    user_id = _resolve_user_id(user_or_id)
+    row = db.scalar(
+        select(DiaryRecord)
+        .where(
+            DiaryRecord.user_id == user_id,
+            DiaryRecord.client_record_id == client_record_id,
+        )
+        .execution_options(populate_existing=True)
+    )
+    if row is None:
+        db.rollback()
+        raise RecordServiceError(404, "RECORD_NOT_FOUND", "기록을 찾을 수 없습니다.")
+    current_version = row.version
+    current_text = row.text
+    # Close the read-only snapshot transaction so no locks or stale repeatable-read
+    # snapshots remain open while CPU/GPU inference runs.
+    db.rollback()
+    if current_version != expected_version:
+        raise RecordServiceError(409, "RECORD_VERSION_CONFLICT", "기록 버전이 변경되었습니다.")
+    if current_text != expected_text:
+        raise RecordServiceError(409, "RECORD_TEXT_MISMATCH", "저장된 원문과 다릅니다.")
+
+
+def _check_record_date(
+    db: Session, user_id: uuid.UUID, record_date: date, record_id: str
+) -> None:
+    existing = db.scalar(
+        select(DiaryRecord.id)
+        .where(
+            DiaryRecord.user_id == user_id,
+            DiaryRecord.record_date == record_date,
+            DiaryRecord.client_record_id != record_id,
+        )
+        .limit(1)
+    )
     if existing is not None:
-        raise RecordServiceError(409, "RECORD_DATE_CONFLICT", "이 날짜의 기록이 이미 있어요. 다시 불러와 주세요.")
+        raise RecordServiceError(
+            409,
+            "RECORD_DATE_CONFLICT",
+            "이 날짜의 기록이 이미 있어요. 다시 불러와 주세요.",
+        )
 
 
 def create_record(db: Session, user: User, payload: RecordCreateRequest) -> DiaryRecordOut:
-    db.scalar(select(User).where(User.id == user.id).with_for_update())
+    user_id = _lock_user(db, user)
     existing = db.scalar(
-        select(DiaryRecord).where(
-            DiaryRecord.user_id == user.id,
+        select(DiaryRecord.id).where(
+            DiaryRecord.user_id == user_id,
             DiaryRecord.client_record_id == payload.record_id,
         )
     )
@@ -214,9 +352,12 @@ def create_record(db: Session, user: User, payload: RecordCreateRequest) -> Diar
         raise RecordServiceError(409, "DUPLICATE_RECORD_ID", "이미 존재하는 기록 식별자입니다.")
 
     max_records = get_settings().max_records_per_user
-    total = db.scalar(
-        select(func.count(DiaryRecord.id)).where(DiaryRecord.user_id == user.id)
-    ) or 0
+    total = (
+        db.scalar(
+            select(func.count(DiaryRecord.id)).where(DiaryRecord.user_id == user_id)
+        )
+        or 0
+    )
     if total >= max_records:
         raise RecordServiceError(
             409,
@@ -224,10 +365,10 @@ def create_record(db: Session, user: User, payload: RecordCreateRequest) -> Diar
             f"기록은 계정당 최대 {max_records}편까지 보관할 수 있습니다.",
         )
 
-    _check_record_date(db, user, payload.record_date, payload.record_id)
+    _check_record_date(db, user_id, payload.record_date, payload.record_id)
     now = utc_now()
     row = DiaryRecord(
-        user_id=user.id,
+        user_id=user_id,
         client_record_id=payload.record_id,
         record_date=payload.record_date,
         text=payload.text,
@@ -238,7 +379,11 @@ def create_record(db: Session, user: User, payload: RecordCreateRequest) -> Diar
         updated_at=now,
     )
     db.add(row)
-    db.commit()
+    _commit_or_conflict(
+        db,
+        integrity_code="DUPLICATE_RECORD_ID",
+        integrity_message="이미 존재하는 기록 식별자입니다.",
+    )
     db.refresh(row)
     return serialize_record(row)
 
@@ -246,16 +391,20 @@ def create_record(db: Session, user: User, payload: RecordCreateRequest) -> Diar
 def update_record(
     db: Session, user: User, client_record_id: str, payload: RecordUpdateRequest
 ) -> DiaryRecordOut:
-    db.scalar(select(User).where(User.id == user.id).with_for_update())
-    row = _get_user_record(db, user, client_record_id)
+    user_id = _lock_user(db, user)
+    row = _get_user_record(db, user_id, client_record_id)
     if payload.expected_version is not None and row.version != payload.expected_version:
-        raise RecordServiceError(409, "RECORD_VERSION_CONFLICT", "기록이 변경됐어요. 내용을 보관하고 다시 불러와 주세요.")
+        raise RecordServiceError(
+            409,
+            "RECORD_VERSION_CONFLICT",
+            "기록이 변경됐어요. 내용을 보관하고 다시 불러와 주세요.",
+        )
     old_card_key = row.card_key if row.analysis_status == "valid" else None
 
     row.text = payload.text
     if payload.record_date is not None:
         if payload.record_date != row.record_date:
-            _check_record_date(db, user, payload.record_date, client_record_id)
+            _check_record_date(db, user_id, payload.record_date, client_record_id)
         row.record_date = payload.record_date
     row.version += 1
     row.updated_at = utc_now()
@@ -263,9 +412,9 @@ def update_record(
     db.flush()
 
     if old_card_key:
-        recompute_collected_card(db, user.id, old_card_key)
+        recompute_collected_card(db, user_id, old_card_key)
 
-    db.commit()
+    _commit_or_conflict(db)
     db.refresh(row)
     return serialize_record(row)
 
@@ -273,25 +422,25 @@ def update_record(
 def set_record_favorite(
     db: Session, user: User, client_record_id: str, payload: RecordFavoriteRequest
 ) -> DiaryRecordOut:
-    row = _get_user_record(db, user, client_record_id)
+    user_id = _lock_user(db, user)
+    row = _get_user_record(db, user_id, client_record_id)
     row.favorite = payload.favorite
     row.updated_at = utc_now()
-    db.commit()
+    _commit_or_conflict(db)
     db.refresh(row)
     return serialize_record(row)
 
 
-def get_delete_impact(
-    db: Session, user: User, client_record_id: str
+def _compute_delete_impact_for_row(
+    db: Session, user_id: uuid.UUID, row: DiaryRecord
 ) -> RecordDeleteImpactResponse:
-    row = _get_user_record(db, user, client_record_id)
     has_unlock = row.analysis_status == "valid" and bool(row.card_key)
     remaining = 0
     if has_unlock and row.card_key:
         remaining = (
             db.scalar(
                 select(func.count(DiaryRecord.id)).where(
-                    DiaryRecord.user_id == user.id,
+                    DiaryRecord.user_id == user_id,
                     DiaryRecord.analysis_status == "valid",
                     DiaryRecord.card_key == row.card_key,
                     DiaryRecord.id != row.id,
@@ -311,6 +460,23 @@ def get_delete_impact(
     )
 
 
+def get_delete_impact(
+    db: Session, user: User, client_record_id: str
+) -> RecordDeleteImpactResponse:
+    user_id = _resolve_user_id(user)
+    row = db.scalar(
+        select(DiaryRecord)
+        .where(
+            DiaryRecord.user_id == user_id,
+            DiaryRecord.client_record_id == client_record_id,
+        )
+        .execution_options(populate_existing=True)
+    )
+    if row is None:
+        raise RecordServiceError(404, "RECORD_NOT_FOUND", "기록을 찾을 수 없습니다.")
+    return _compute_delete_impact_for_row(db, user_id, row)
+
+
 def delete_record(
     db: Session,
     user: User,
@@ -318,12 +484,13 @@ def delete_record(
     *,
     confirm_card_deletion: bool,
 ) -> RecordDeleteResponse:
-    row = _get_user_record(db, user, client_record_id)
+    user_id = _lock_user(db, user)
+    row = _get_user_record(db, user_id, client_record_id)
     has_unlock = row.analysis_status == "valid" and bool(row.card_key)
     old_card_key = row.card_key if has_unlock else None
 
     if has_unlock and not confirm_card_deletion:
-        impact = get_delete_impact(db, user, client_record_id)
+        impact = _compute_delete_impact_for_row(db, user_id, row)
         raise RecordServiceError(
             409,
             "CARD_UNLOCK_CONFIRM_REQUIRED",
@@ -338,8 +505,8 @@ def delete_record(
     db.delete(row)
     db.flush()
 
-    relocked = recompute_collected_card(db, user.id, old_card_key)
-    db.commit()
+    relocked = recompute_collected_card(db, user_id, old_card_key)
+    _commit_or_conflict(db)
     return RecordDeleteResponse(
         deleted_record_id=client_record_id,
         deleted_card_unlock=has_unlock,
@@ -353,9 +520,10 @@ def delete_all_records(
     *,
     confirm_card_deletion: bool,
 ) -> int:
+    user_id = _lock_user(db, user)
     unlocked_count = (
         db.scalar(
-            select(func.count(CollectedCard.id)).where(CollectedCard.user_id == user.id)
+            select(func.count(CollectedCard.id)).where(CollectedCard.user_id == user_id)
         )
         or 0
     )
@@ -367,16 +535,38 @@ def delete_all_records(
             extra={"unlocked_card_count": unlocked_count},
         )
 
-    db.execute(delete(CollectedCard).where(CollectedCard.user_id == user.id))
-    result = db.execute(delete(DiaryRecord).where(DiaryRecord.user_id == user.id))
-    db.commit()
+    # Maintain lock order User -> DiaryRecord -> CollectedCard
+    result = db.execute(delete(DiaryRecord).where(DiaryRecord.user_id == user_id))
+    db.execute(delete(CollectedCard).where(CollectedCard.user_id == user_id))
+    _commit_or_conflict(db)
     return int(result.rowcount or 0)
 
 
 def import_records(db: Session, user: User, payload: RecordImportRequest) -> RecordImportResponse:
+    seen_batch_ids: set[str] = set()
+    duplicate_batch_ids: list[str] = []
+    for entry in payload.entries:
+        if entry.record_id in seen_batch_ids:
+            if entry.record_id not in duplicate_batch_ids:
+                duplicate_batch_ids.append(entry.record_id)
+        else:
+            seen_batch_ids.add(entry.record_id)
+    if duplicate_batch_ids:
+        raise RecordServiceError(
+            409,
+            "DUPLICATE_RECORD_ID",
+            f"가져올 기록 목록 안에 중복된 기록 식별자가 {len(duplicate_batch_ids)}건 있습니다.",
+            extra={"duplicate_record_ids": duplicate_batch_ids},
+        )
+
+    user_id = _lock_user(db, user)
     max_records = get_settings().max_records_per_user
     existing_rows = db.scalars(
-        select(DiaryRecord).where(DiaryRecord.user_id == user.id)
+        select(DiaryRecord)
+        .where(DiaryRecord.user_id == user_id)
+        .order_by(DiaryRecord.id.asc())
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).all()
     by_client_id = {row.client_record_id: row for row in existing_rows}
 
@@ -390,7 +580,7 @@ def import_records(db: Session, user: User, payload: RecordImportRequest) -> Rec
             now = utc_now()
             additions.append(
                 DiaryRecord(
-                    user_id=user.id,
+                    user_id=user_id,
                     client_record_id=entry.record_id,
                     record_date=entry.record_date,
                     text=entry.text,
@@ -428,7 +618,11 @@ def import_records(db: Session, user: User, payload: RecordImportRequest) -> Rec
 
     for item in additions:
         db.add(item)
-    db.commit()
+    _commit_or_conflict(
+        db,
+        integrity_code="DUPLICATE_RECORD_ID",
+        integrity_message="동시에 같은 식별자의 기록이 저장되어 가져오기를 완료하지 못했습니다.",
+    )
 
     return RecordImportResponse(
         added=len(additions),
@@ -446,11 +640,13 @@ def list_collected_cards(db: Session, user: User) -> CollectedCardsResponse:
         .order_by(CollectedCard.emotion_id.asc(), CollectedCard.card_stage.asc())
     ).all()
     valid_records = db.scalars(
-        select(DiaryRecord).where(
+        select(DiaryRecord)
+        .where(
             DiaryRecord.user_id == user.id,
             DiaryRecord.analysis_status == "valid",
             DiaryRecord.card_key.is_not(None),
         )
+        .order_by(DiaryRecord.created_at.asc(), DiaryRecord.id.asc())
     ).all()
 
     record_ids_by_key: dict[str, list[str]] = {}
@@ -479,23 +675,20 @@ def list_collected_cards(db: Session, user: User) -> CollectedCardsResponse:
 
 def persist_analysis_for_record(
     db: Session,
-    user: User,
+    user: User | uuid.UUID,
     *,
     client_record_id: str,
     expected_version: int,
+    expected_text: str | None = None,
     result: AnalyzeSuccessResponse | AnalyzeUnissuableResponse,
 ) -> None:
     """Persist inference result onto matching user record and update collected_cards atomically."""
-    row = db.scalar(
-        select(DiaryRecord).where(
-            DiaryRecord.user_id == user.id,
-            DiaryRecord.client_record_id == client_record_id,
-        )
-    )
-    if row is None:
-        raise RecordServiceError(404, "RECORD_NOT_FOUND", "기록을 찾을 수 없습니다.")
+    user_id = _lock_user(db, user)
+    row = _get_user_record(db, user_id, client_record_id)
     if row.version != expected_version:
         raise RecordServiceError(409, "RECORD_VERSION_CONFLICT", "기록 버전이 변경되었습니다.")
+    if expected_text is not None and row.text != expected_text:
+        raise RecordServiceError(409, "RECORD_TEXT_MISMATCH", "저장된 원문과 다릅니다.")
 
     old_card_key = row.card_key if row.analysis_status == "valid" else None
 
@@ -526,9 +719,12 @@ def persist_analysis_for_record(
     row.updated_at = utc_now()
     db.flush()
 
-    if old_card_key and old_card_key != row.card_key:
-        recompute_collected_card(db, user.id, old_card_key)
-    if row.analysis_status == "valid" and row.card_key:
-        recompute_collected_card(db, user.id, row.card_key)
+    new_card_key = row.card_key if row.analysis_status == "valid" else None
+    for key in sorted({k for k in (old_card_key, new_card_key) if k}):
+        recompute_collected_card(db, user_id, key)
 
-    db.commit()
+    _commit_or_conflict(
+        db,
+        integrity_code="CARD_COLLECTION_CONFLICT",
+        integrity_message="카드 수집 정보를 갱신하는 중 충돌이 발생했습니다. 다시 시도해 주세요.",
+    )

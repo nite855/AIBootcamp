@@ -49,6 +49,7 @@
     error: false,
     busy: false,
     deleteConfirm: false,
+    baseVersion: null,
   };
   const objectAssets = /*__OBJECT_ASSETS__*/;
   /*__PERSISTENCE__*/
@@ -337,6 +338,9 @@
         .replaceAll('AI 감정 읽기는 아직 연결 전이에요', '감정 읽기 결과는 계정에 보관돼요')
         .replaceAll('AI 감정 읽기는 아직 연결 전이라 실제 기록의 카드는 봉인해 두어요', '실제 기록은 계정에 저장하고 AI가 감정을 읽어요')
         .replaceAll('기록은 이 브라우저에만 보관돼요. 계정·동기화·서버 백업은 없어요', '기록과 카드는 내 계정에 보관돼요')
+        .replaceAll('내 기록 · 이 브라우저에 보관', '내 기록 · 내 계정에 보관')
+        .replaceAll('이 브라우저의 실제 기록장에 저장돼요', '내 계정의 실제 기록장에 저장돼요')
+        .replaceAll('기록은 다른 기기와 동기화되지 않아요. 브라우저 데이터를 삭제하면 기록도 사라져요.', '기록은 내 계정에 보관되고, 작성 중인 초안은 이 기기에 임시 보관돼요.')
         .replaceAll('1단계 30~60% · 2단계 60~90% · 3단계 90% 이상', '1단계 1/3 이하 · 2단계 1/3 초과~2/3 이하 · 3단계 2/3 초과');
       if (state.view === 'settings') {
         const controls = document.createElement('div');
@@ -468,13 +472,13 @@
     state.date = today;
     const current = state.sessions.find(x => x.id === state.currentEntryId);
     const text = String(state.text || "").trim();
-    if (!text) { if (current && current.recordDate !== today) { state.currentEntryId = null; state.savedText = null; } return false; }
+    if (!text) { if (current && current.recordDate !== today) { state.currentEntryId = null; state.savedText = null; state.baseVersion = null; } return false; }
     state.error = false;
     if (current && current.recordDate !== today && text === String(state.savedText ?? "").trim()) {
-      state.text = ""; state.savedText = null; state.currentEntryId = null;
+      state.text = ""; state.savedText = null; state.currentEntryId = null; state.baseVersion = null;
       state.status = "날짜가 바뀌었어요. 지난 기록은 저장돼 있고, 오늘의 새 기록장을 열었어요.";
     } else {
-      if (current && current.recordDate !== today) { state.currentEntryId = null; state.savedText = null; }
+      if (current && current.recordDate !== today) { state.currentEntryId = null; state.savedText = null; state.baseVersion = null; }
       state.status = `날짜가 바뀌었어요. 쓰던 내용은 ${longDate(today)} 기록으로 저장돼요. 맞으면 한 번 더 저장해 주세요.`;
     }
     if (storeReady) schedulePersist();
@@ -568,7 +572,7 @@
     if (a === "clear-draft" || a === "delete-all") {
       // The dialog above is the only confirmation (the old "한 번 더 누르면" second press was unreachable).
       const key = a === "clear-draft" ? "clearDraftConfirm" : "clearAllConfirm";
-      state.text = ""; state.savedText = null; state.currentEntryId = null; state[key] = false;
+      state.text = ""; state.savedText = null; state.currentEntryId = null; state.baseVersion = null; state[key] = false;
       if (a === "delete-all") { state.sessions = []; state.selected = null; }
       markChanged();
       if (await persist()) state.status = a === "delete-all" ? "모든 기록과 초안을 삭제했어요." : "초안을 지웠어요.";
@@ -589,6 +593,7 @@
       state.text = "";
       state.savedText = null;
       state.currentEntryId = null;
+      state.baseVersion = null;
       state.date = localDate();
       state.view = "write";
       // Show the empty editor before the save settles so typing right away is never overwritten.

@@ -15,6 +15,21 @@
   gap: 8px;
   line-height: 1.6;
 }
+#account-form label.consent-item {
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: 10px;
+}
+#account-form label.consent-item input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  margin-top: 3px;
+}
+#account-form label.consent-item span {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
 #account-form input:not([type="checkbox"]) {
   width: 100%;
   box-sizing: border-box;
@@ -28,4 +43,24 @@
 }
 #account-form small {
   color: var(--muted);
+}
+#account-form details {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+#account-form [role="alert"] {
+  margin: 0;
+  color: var(--error, #d64561);
+  font-weight: 600;
+  line-height: 1.5;
+}
+#account-form [role="alert"]:empty {
+  display: none;
+}
+.account-secondary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
 }

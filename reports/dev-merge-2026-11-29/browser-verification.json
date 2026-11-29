@@ -1,0 +1,133 @@
+{
+  "timestamp": "2026-11-29T03:55:51.982Z",
+  "baseUrl": "http://127.0.0.1:18767",
+  "sections": {
+    "R01": {
+      "blockedLateCloseHandled": true,
+      "retrySavePreservedMemoryDraft": true,
+      "legacyStorageIsolated": true,
+      "multiTabConflictDetected": true,
+      "sessionExpiryDraftPreserved": true,
+      "crossAccountIsolated": true
+    },
+    "V02": {
+      "policyFetchRetry": true,
+      "korean422AndInputPreserved": true,
+      "concurrent401SingleRefresh": 1,
+      "optionalConsentUpdated": true,
+      "consentGate403PreservedDraft": true,
+      "logoutFailureHandled": true,
+      "withdrawWrongPasswordAndCleanupWarning": true
+    },
+    "V03": {
+      "restoredOver30Count": 37,
+      "cardReconciliation": {
+        "totalSlots": 27,
+        "domSlots": 27,
+        "unlockedUi": [
+          {
+            "key": "neg_1:3",
+            "count": 1,
+            "ids": [
+              "cur-3"
+            ]
+          },
+          {
+            "key": "neu_1:3",
+            "count": 2,
+            "ids": [
+              "725179dc-b36d-4d71-8af3-038c54bbda1e",
+              "cur-5"
+            ]
+          },
+          {
+            "key": "pos_1:3",
+            "count": 1,
+            "ids": [
+              "cur-1"
+            ]
+          },
+          {
+            "key": "pos_2:3",
+            "count": 1,
+            "ids": [
+              "cur-2"
+            ]
+          }
+        ],
+        "unlockedApi": [
+          {
+            "key": "neg_1:3",
+            "count": 1,
+            "ids": [
+              "cur-3"
+            ]
+          },
+          {
+            "key": "neu_1:3",
+            "count": 2,
+            "ids": [
+              "725179dc-b36d-4d71-8af3-038c54bbda1e",
+              "cur-5"
+            ]
+          },
+          {
+            "key": "pos_1:3",
+            "count": 1,
+            "ids": [
+              "cur-1"
+            ]
+          },
+          {
+            "key": "pos_2:3",
+            "count": 1,
+            "ids": [
+              "cur-2"
+            ]
+          }
+        ]
+      },
+      "statsReconciliation": {
+        "totalMonthRecords": 6,
+        "validCount": 5,
+        "expectedMeanPct": 40,
+        "renderedRatioPos": 40,
+        "lineRuns": 3,
+        "stopTypes": [
+          "pos_1",
+          "pos_2",
+          "pos_1",
+          "neg_1",
+          "neu_1"
+        ]
+      },
+      "pngDimensions": {
+        "cardPng": {
+          "width": 1080,
+          "height": 1512
+        },
+        "feedPng": {
+          "width": 1080,
+          "height": 1350
+        },
+        "storyPng": {
+          "width": 1080,
+          "height": 1920
+        }
+      },
+      "relockVerified": true,
+      "demo27SlotsVerified": true
+    },
+    "V04": {
+      "comparedRef": "origin/frontend@b81636f",
+      "themesTested": 10,
+      "schemesCovered": [
+        "light",
+        "dark"
+      ],
+      "viewportMetricsCount": 16,
+      "maxHorizontalOverflowPx": 0
+    }
+  },
+  "runtimeErrors": []
+}

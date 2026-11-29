@@ -1,0 +1,32 @@
+{
+  "timestamp": "2026-11-29T03:56:46.562Z",
+  "containerChecks": {
+    "postgres_stale_data_error_caught": true,
+    "postgres_new_version_preserved": true,
+    "model_mount_read_only": true,
+    "torch_cuda_available": false,
+    "device_used": "cpu",
+    "jwt_algorithm": "HS256",
+    "access_token_expire_minutes": 15,
+    "refresh_token_expire_days": 14,
+    "cookie_secure_env": false,
+    "refresh_cookie_name": "moment_refresh_token"
+  },
+  "coldLoading": {
+    "nginxWebStatusDuringRestart": 200,
+    "observedRawReadyStatusDuringRestart": 502,
+    "loginScreenKoreanNotice": "서버가 준비 중이거나 일시적으로 응답하지 않아요. 잠시 후 다시 시도해 주세요."
+  },
+  "restartPersistence": {
+    "readyAfterRestart": {
+      "status": "ready",
+      "model_loaded": true,
+      "model_version": "ensemble-seed42-0d8b1030640a-7aa8e4fe93f1",
+      "database_connected": true,
+      "detail": null
+    },
+    "refreshRotatedStatus": 200,
+    "persistedCardKey": "neu_1:3",
+    "postRestartVersionConflictStatus": 409
+  }
+}

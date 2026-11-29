@@ -1,5 +1,13 @@
-import { ApiError, authorizedFetch } from "./authClient.mjs";
-import { evaluateCardProbabilities, CARD_POLICY_VERSION } from "../domain/cardPolicy.mjs";
+import {
+  ApiError,
+  authorizedFetch,
+  extractApiErrorMessage,
+  parseResponseJson,
+} from "./authClient.mjs";
+import {
+  evaluateCardProbabilities,
+  CARD_POLICY_VERSION,
+} from "../domain/cardPolicy.mjs";
 
 function mapAnalysisFromServer(analysis) {
   if (!analysis || analysis.status === "pending") {
@@ -13,13 +21,16 @@ function mapAnalysisFromServer(analysis) {
       message: analysis.message || "분석을 완료하지 못했어요.",
     };
   }
-  if (analysis.status !== 'valid' || analysis.truncated !== false ||
-      analysis.card_policy_version !== CARD_POLICY_VERSION) {
-    throw new ApiError(200, 'INVALID_RESPONSE', '분석 결과 형식을 확인할 수 없어요.');
+  if (
+    analysis.status !== "valid" ||
+    analysis.truncated !== false ||
+    analysis.card_policy_version !== CARD_POLICY_VERSION
+  ) {
+    throw new ApiError(200, "INVALID_RESPONSE", "분석 결과 형식을 확인할 수 없어요.");
   }
   const card = evaluateCardProbabilities(analysis.probabilities);
   if (card.card_key !== analysis.card_key || card.card_stage !== analysis.card_stage) {
-    throw new ApiError(200, 'INVALID_RESPONSE', '카드 결과가 일치하지 않아요.');
+    throw new ApiError(200, "INVALID_RESPONSE", "카드 결과가 일치하지 않아요.");
   }
   return {
     status: "valid",
@@ -38,10 +49,15 @@ function mapAnalysisFromServer(analysis) {
 }
 
 export function normalizeServerRecord(row) {
-  if (!row || typeof row.id !== 'string' || typeof row.text !== 'string' ||
-      !Number.isSafeInteger(row.version) || row.version < 1 ||
-      typeof row.record_date !== 'string') {
-    throw new ApiError(200, 'INVALID_RESPONSE', '기록 형식을 확인할 수 없어요.');
+  if (
+    !row ||
+    typeof row.id !== "string" ||
+    typeof row.text !== "string" ||
+    !Number.isSafeInteger(row.version) ||
+    row.version < 1 ||
+    typeof row.record_date !== "string"
+  ) {
+    throw new ApiError(200, "INVALID_RESPONSE", "기록 형식을 확인할 수 없어요.");
   }
   return {
     id: row.id,
@@ -69,18 +85,24 @@ async function apiJson(url, options = {}, { fetchImpl = globalThis.fetch } = {})
     },
     { fetchImpl },
   );
-  const body = await response.json().catch(() => null);
+  const body = await parseResponseJson(response);
   if (!response.ok) {
-    const detail =
-      typeof body?.detail === "string"
-        ? body.detail
-        : typeof body?.detail?.message === "string"
-          ? body.detail.message
-          : "서버 요청 처리에 실패했어요.";
     throw new ApiError(
       response.status,
       body?.code || body?.detail?.code || `HTTP_${response.status}`,
-      detail,
+      extractApiErrorMessage(
+        body,
+        "서버 요청 처리에 실패했어요.",
+        response.status,
+      ),
+      body,
+    );
+  }
+  if (body === null || typeof body !== "object") {
+    throw new ApiError(
+      response.status,
+      "INVALID_RESPONSE",
+      "서버 응답 형식을 확인할 수 없어요.",
       body,
     );
   }
@@ -90,10 +112,10 @@ async function apiJson(url, options = {}, { fetchImpl = globalThis.fetch } = {})
 export async function fetchAccountRecords({ fetchImpl = globalThis.fetch } = {}) {
   const data = await apiJson("/api/records", { method: "GET" }, { fetchImpl });
   if (!Array.isArray(data?.records)) {
-    throw new ApiError(200, 'INVALID_RESPONSE', '기록 목록을 확인할 수 없어요.');
+    throw new ApiError(200, "INVALID_RESPONSE", "기록 목록을 확인할 수 없어요.");
   }
   return {
-    records: Array.isArray(data?.records) ? data.records.map(normalizeServerRecord) : [],
+    records: data.records.map(normalizeServerRecord),
     totalCount: data?.total_count ?? 0,
     maxRecords: data?.max_records ?? 100,
   };

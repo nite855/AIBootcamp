@@ -243,3 +243,234 @@ class RecordsAndCardsTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(StaleDataError):
                 older.commit()
             older.rollback()
+
+    async def test_import_rejects_duplicate_record_ids_within_batch_and_maps_integrity_error(self) -> None:
+        from sqlalchemy.exc import IntegrityError
+
+        dup_batch = await self.client.request(
+            "POST",
+            "/api/records/import",
+            headers=self.user_a_headers,
+            json_body={
+                "entries": [
+                    {"record_id": "batch-dup", "text": "첫 항목", "record_date": "2026-11-20"},
+                    {"record_id": "batch-dup", "text": "첫 항목", "record_date": "2026-11-20"},
+                ]
+            },
+        )
+        self.assertEqual(dup_batch.status_code, 409)
+        self.assertEqual(dup_batch.json()["code"], "DUPLICATE_RECORD_ID")
+        self.assertEqual(dup_batch.json()["duplicate_record_ids"], ["batch-dup"])
+
+        listed = (await self.client.request("GET", "/api/records", headers=self.user_a_headers)).json()
+        self.assertEqual(listed["total_count"], 0)
+
+        with patch(
+            "backend.app.api.records.import_records",
+            side_effect=IntegrityError("INSERT", {}, Exception("uq_diary_user_client_record_id")),
+        ):
+            constraint_resp = await self.client.request(
+                "POST",
+                "/api/records/import",
+                headers=self.user_a_headers,
+                json_body={
+                    "entries": [
+                        {"record_id": "race-dup", "text": "동시 이관", "record_date": "2026-11-21"}
+                    ]
+                },
+            )
+        self.assertEqual(constraint_resp.status_code, 409)
+        self.assertEqual(constraint_resp.json()["code"], "DUPLICATE_RECORD_ID")
+
+    async def test_recompute_collected_card_handles_insert_race_without_500_or_count_drift(self) -> None:
+        from sqlalchemy import select
+        from backend.app.db.models import CollectedCard, DiaryRecord, User
+        from backend.app.db.session import get_session_factory
+        from backend.app.services.record_service import recompute_collected_card
+
+        for idx, day in ((1, "2026-11-20"), (2, "2026-11-21")):
+            resp = await self.client.request(
+                "POST",
+                "/api/records",
+                headers=self.user_a_headers,
+                json_body={
+                    "record_id": f"race-card-{idx}",
+                    "text": f"같은 카드 해금 {idx}",
+                    "record_date": day,
+                },
+            )
+            self.assertEqual(resp.status_code, 201)
+
+        # Session 1 analyzes record 1 normally -> creates CollectedCard(pos_1:3, collect_count=1)
+        a1 = await self.client.request(
+            "POST",
+            "/api/analyze",
+            headers=self.user_a_headers,
+            json_body={
+                "record_id": "race-card-1",
+                "version": 1,
+                "request_id": "req-race-1",
+                "text": "같은 카드 해금 1",
+            },
+        )
+        self.assertEqual(a1.status_code, 200)
+
+        # Simulate lookup-then-insert race inside recompute_collected_card:
+        # first SELECT on CollectedCard returns None while the row already exists in DB,
+        # forcing the INSERT to hit uq_collected_card_user_key inside the savepoint.
+        with get_session_factory()() as db:
+            user = db.scalar(select(User).where(User.login_id == "usera"))
+            rec2 = db.scalar(
+                select(DiaryRecord).where(
+                    DiaryRecord.user_id == user.id,
+                    DiaryRecord.client_record_id == "race-card-2",
+                )
+            )
+            rec2.analysis_status = "valid"
+            rec2.card_key = "pos_1:3"
+            rec2.dominant_emotion = "pos_1"
+            rec2.card_stage = 3
+            db.flush()
+
+            real_scalar = db.scalar
+            calls = 0
+
+            def raced_scalar(stmt, *args, **kwargs):
+                nonlocal calls
+                if "collected_cards" in str(stmt):
+                    calls += 1
+                    if calls == 1:
+                        return None
+                return real_scalar(stmt, *args, **kwargs)
+
+            with patch.object(db, "scalar", side_effect=raced_scalar):
+                relocked = recompute_collected_card(db, user.id, "pos_1:3")
+            self.assertFalse(relocked)
+            db.commit()
+
+            card = db.scalar(
+                select(CollectedCard).where(
+                    CollectedCard.user_id == user.id,
+                    CollectedCard.card_key == "pos_1:3",
+                )
+            )
+            self.assertIsNotNone(card)
+            self.assertEqual(card.collect_count, 2)
+
+    async def test_analyze_during_concurrent_edit_delete_and_delete_all_returns_clean_status(self) -> None:
+        # 1. Edit occurs while predict_record is running -> 409 RECORD_VERSION_CONFLICT, v2 preserved
+        await self.client.request(
+            "POST",
+            "/api/records",
+            headers=self.user_a_headers,
+            json_body={
+                "record_id": "mid-edit",
+                "text": "초기 원문",
+                "record_date": "2026-11-22",
+            },
+        )
+
+        from sqlalchemy import select
+        from backend.app.db.models import DiaryRecord
+        from backend.app.db.session import get_session_factory
+
+        default_pred = self.mock_predictor.predict_record.return_value
+
+        def edit_during_inference(_text: str) -> dict[str, object]:
+            with get_session_factory()() as concurrent_db:
+                row = concurrent_db.scalar(
+                    select(DiaryRecord).where(DiaryRecord.client_record_id == "mid-edit")
+                )
+                row.text = "분석 도중 수정된 원문"
+                row.version += 1
+                row.analysis_status = "pending"
+                concurrent_db.commit()
+            return default_pred
+
+        self.mock_predictor.predict_record.side_effect = edit_during_inference
+        conflict_resp = await self.client.request(
+            "POST",
+            "/api/analyze",
+            headers=self.user_a_headers,
+            json_body={
+                "record_id": "mid-edit",
+                "version": 1,
+                "request_id": "req-mid-edit",
+                "text": "초기 원문",
+            },
+        )
+        self.assertEqual(conflict_resp.status_code, 409)
+        self.assertEqual(conflict_resp.json()["code"], "RECORD_VERSION_CONFLICT")
+        self.assertEqual(conflict_resp.json()["request_id"], "req-mid-edit")
+
+        records_after_edit = (
+            await self.client.request("GET", "/api/records", headers=self.user_a_headers)
+        ).json()["records"]
+        self.assertEqual(records_after_edit[0]["version"], 2)
+        self.assertEqual(records_after_edit[0]["text"], "분석 도중 수정된 원문")
+        self.assertEqual(records_after_edit[0]["analysis"]["status"], "pending")
+
+        # 2. Single delete occurs while predict_record is running -> 404 RECORD_NOT_FOUND, card stays locked
+        def delete_during_inference(_text: str) -> dict[str, object]:
+            with get_session_factory()() as concurrent_db:
+                row = concurrent_db.scalar(
+                    select(DiaryRecord).where(DiaryRecord.client_record_id == "mid-edit")
+                )
+                concurrent_db.delete(row)
+                concurrent_db.commit()
+            return default_pred
+
+        self.mock_predictor.predict_record.side_effect = delete_during_inference
+        deleted_resp = await self.client.request(
+            "POST",
+            "/api/analyze",
+            headers=self.user_a_headers,
+            json_body={
+                "record_id": "mid-edit",
+                "version": 2,
+                "request_id": "req-mid-del",
+                "text": "분석 도중 수정된 원문",
+            },
+        )
+        self.assertEqual(deleted_resp.status_code, 404)
+        self.assertEqual(deleted_resp.json()["code"], "RECORD_NOT_FOUND")
+        cards_after_del = (
+            await self.client.request("GET", "/api/cards", headers=self.user_a_headers)
+        ).json()
+        self.assertEqual(cards_after_del["unlocked_count"], 0)
+
+        # 3. Bulk delete-all occurs during truncated inference -> 404 RECORD_NOT_FOUND
+        await self.client.request(
+            "POST",
+            "/api/records",
+            headers=self.user_a_headers,
+            json_body={
+                "record_id": "mid-bulk",
+                "text": "전체 삭제 직전 원문",
+                "record_date": "2026-11-23",
+            },
+        )
+
+        def delete_all_during_truncated(_text: str) -> dict[str, object]:
+            from sqlalchemy import delete as sql_delete
+            with get_session_factory()() as concurrent_db:
+                concurrent_db.execute(sql_delete(DiaryRecord))
+                concurrent_db.commit()
+            return {"model_version": "test-9class-v1", "truncated": True, "probabilities": None}
+
+        self.mock_predictor.predict_record.side_effect = delete_all_during_truncated
+        bulk_resp = await self.client.request(
+            "POST",
+            "/api/analyze",
+            headers=self.user_a_headers,
+            json_body={
+                "record_id": "mid-bulk",
+                "version": 1,
+                "request_id": "req-mid-bulk",
+                "text": "전체 삭제 직전 원문",
+            },
+        )
+        self.assertEqual(bulk_resp.status_code, 404)
+        self.assertEqual(bulk_resp.json()["code"], "RECORD_NOT_FOUND")
+        self.mock_predictor.predict_record.side_effect = None
+

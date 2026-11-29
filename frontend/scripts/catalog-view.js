@@ -74,7 +74,10 @@ function catalogDetail(slots) {
   }).join("");
   // Figma puts a blue growth hint under the tiles; it names the probability band of the next locked
   // stage instead of a record count (stages never come from how often an emotion was written).
-  const BAND = { 1: "30~60%", 2: "60~90%", 3: "90% 이상" };
+  const BAND =
+    typeof serverMode !== "undefined" && serverMode
+      ? { 1: "1/3 이하", 2: "1/3 초과~2/3 이하", 3: "2/3 초과" }
+      : { 1: "30~60%", 2: "60~90%", 3: "90% 이상" };
   const next = [1, 2, 3].find(stage => !slots.some(s => s.type === slot.type && s.stage === stage && s.records.length));
   const hint = next ? `최고 확률이 ${BAND[next]}인 ${t.name} 기록이 생기면 ${next}단계 카드가 열려요` : `${t.name} 카드를 3단계까지 모두 모았어요`;
   const rows = records.sort(compareRecords).map(r => `<button type="button" class="detail-row" data-open="${E(r.id)}"><b>${E(dotDate(r.recordDate).slice(5))}</b><span>${E(firstLine(r.text, 40))}</span><i aria-hidden="true">›</i></button>`).join("");

@@ -3,6 +3,7 @@
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from backend.app.api.deps import require_active_consents
 from backend.app.db.models import User
@@ -18,7 +19,9 @@ from backend.app.schemas.analysis import (
 )
 from backend.app.services.card_policy import evaluate_card
 from backend.app.services.record_service import (
-    RecordServiceError, _get_user_record, persist_analysis_for_record,
+    RecordServiceError,
+    persist_analysis_for_record,
+    verify_record_for_analysis,
 )
 
 router = APIRouter(prefix="/api", tags=["analysis"])
@@ -46,13 +49,17 @@ def analyze(
             payload.request_id,
         )
 
+    user_id = current_user.id
     try:
-        record = _get_user_record(db, current_user, payload.record_id)
-        if record.version != payload.version:
-            return _error_json(409, "기록 버전이 변경되었습니다.", "RECORD_VERSION_CONFLICT", payload.request_id)
-        if record.text != payload.text:
-            return _error_json(409, "저장된 원문과 다릅니다.", "RECORD_TEXT_MISMATCH", payload.request_id)
+        verify_record_for_analysis(
+            db,
+            user_id,
+            client_record_id=payload.record_id,
+            expected_version=payload.version,
+            expected_text=payload.text,
+        )
     except RecordServiceError as error:
+        db.rollback()
         return _error_json(error.status_code, str(error), error.code, payload.request_id)
 
     try:
@@ -93,13 +100,26 @@ def analyze(
             error_code="INPUT_TRUNCATED",
             message="모델 최대 입력 길이를 초과하여 카드를 발급할 수 없습니다.",
         )
-        persist_analysis_for_record(
-            db,
-            current_user,
-            client_record_id=payload.record_id,
-            expected_version=payload.version,
-            result=unissuable,
-        )
+        try:
+            persist_analysis_for_record(
+                db,
+                user_id,
+                client_record_id=payload.record_id,
+                expected_version=payload.version,
+                expected_text=payload.text,
+                result=unissuable,
+            )
+        except RecordServiceError as error:
+            db.rollback()
+            return _error_json(error.status_code, str(error), error.code, payload.request_id)
+        except StaleDataError:
+            db.rollback()
+            return _error_json(
+                409,
+                "기록이 변경됐어요. 현재 내용을 보관하고 다시 불러와 주세요.",
+                "RECORD_VERSION_CONFLICT",
+                payload.request_id,
+            )
         return unissuable
 
     try:
@@ -129,11 +149,24 @@ def analyze(
         card_key=card["card_key"],
         card_policy_version=card["card_policy_version"],
     )
-    persist_analysis_for_record(
-        db,
-        current_user,
-        client_record_id=payload.record_id,
-        expected_version=payload.version,
-        result=success,
-    )
+    try:
+        persist_analysis_for_record(
+            db,
+            user_id,
+            client_record_id=payload.record_id,
+            expected_version=payload.version,
+            expected_text=payload.text,
+            result=success,
+        )
+    except RecordServiceError as error:
+        db.rollback()
+        return _error_json(error.status_code, str(error), error.code, payload.request_id)
+    except StaleDataError:
+        db.rollback()
+        return _error_json(
+            409,
+            "기록이 변경됐어요. 현재 내용을 보관하고 다시 불러와 주세요.",
+            "RECORD_VERSION_CONFLICT",
+            payload.request_id,
+        )
     return success

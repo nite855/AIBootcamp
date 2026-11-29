@@ -3,7 +3,11 @@ import {
   TAXONOMY_VERSION,
   evaluateCardProbabilities,
 } from "../domain/cardPolicy.mjs";
-import { authorizedFetch } from "./authClient.mjs";
+import {
+  authorizedFetch,
+  extractApiErrorMessage,
+  parseResponseJson,
+} from "./authClient.mjs";
 
 export function isResponseCurrent({ activeRequests, record, expectedRecordId, expectedVersion, expectedRequestId }) {
   if (!record) return false;
@@ -154,24 +158,24 @@ export async function requestRecordAnalysis({
     };
   }
 
-  const body = await response.json().catch(() => null);
+  const body = await parseResponseJson(response);
   if (!response.ok) {
     const code =
       body?.code ||
       body?.detail?.code ||
       (response.status === 503 ? "MODEL_NOT_READY" : `HTTP_${response.status}`);
+    const fallback =
+      response.status === 503
+        ? "감정 분석 모델이 아직 준비되지 않았어요."
+        : response.status === 401 || response.status === 403
+          ? "로그인 및 개인정보·민감정보 동의 확인이 필요해요."
+          : response.status === 422
+            ? "분석 요청 형식을 확인해 주세요."
+            : "감정 분석 중 오류가 발생했어요.";
     const detail =
-      typeof body?.detail === "string" && body.detail
-        ? body.detail
-        : typeof body?.detail?.message === "string" && body.detail.message
-          ? body.detail.message
-          : response.status === 503
-            ? "감정 분석 모델이 아직 준비되지 않았어요."
-            : response.status === 401 || response.status === 403
-              ? "로그인 및 개인정보·민감정보 동의 확인이 필요해요."
-              : response.status === 422
-                ? "분석 요청 형식을 확인해 주세요."
-                : "감정 분석 중 오류가 발생했어요.";
+      body && typeof body === "object"
+        ? extractApiErrorMessage(body, fallback, response.status)
+        : fallback;
     return {
       ok: false,
       status: response.status,
