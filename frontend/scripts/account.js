@@ -218,12 +218,32 @@ function isConsentChecked(policy) {
 function accountScreen() {
   if (!serverMode || (accountUser && !consentRequired)) return false;
   const passwordAuto = registerMode ? "new-password" : "current-password";
-  app.innerHTML = `<main class="workspace"><section class="panel"><h1>오늘의 모먼트</h1><h2>${consentRequired ? "이용 동의" : registerMode ? "회원가입" : "로그인"}</h2><form id="account-form">
-    ${consentRequired ? "" : `<label>아이디<input name="loginId" autocomplete="username" value="${E(accountFormDraft.loginId)}" required></label><label>비밀번호<input name="password" type="password" autocomplete="${passwordAuto}" required></label>`}
-    ${registerMode && !consentRequired ? `<label>이메일<input name="email" type="email" value="${E(accountFormDraft.email)}" required></label>` : ""}
-    ${registerMode || consentRequired ? consentPolicies.map((p) => `<label class="consent-item"><input type="checkbox" name="consent:${E(p.code)}" ${p.is_required ? "required" : ""} ${isConsentChecked(p) ? "checked" : ""}><span><strong>${E(p.title)} (${p.is_required ? "필수" : "선택"})</strong><small>${E(p.summary)}</small></span></label><details><summary>동의 내용 보기</summary><p>${E(p.purpose)}</p><p>${E(p.items)}</p><p>${E(p.retention_period)}</p><p>${E(p.refusal_notice)}</p></details>`).join("") : ""}
-    <p role="alert">${E(accountError)}</p><button class="primary" ${accountBusy || loading ? "disabled" : ""}>${consentRequired ? "동의하고 계속" : registerMode ? "가입하기" : "로그인"}</button></form>
-    <div class="account-secondary-actions">${consentRequired && consentManualEdit ? `<button id="account-consent-cancel" type="button" class="quiet" ${loading || accountBusy ? "disabled" : ""}>설정으로 돌아가기</button>` : ""}<button id="account-toggle" type="button" class="quiet" ${loading || accountBusy ? "disabled" : ""}>${consentRequired ? "로그아웃" : registerMode ? "로그인으로" : "회원가입"}</button></div></section></main>`;
+  const busy = accountBusy || loading;
+  const heading = consentRequired
+    ? "이용 동의 확인"
+    : registerMode
+      ? "회원가입"
+      : "로그인";
+  const subcopy = consentRequired
+    ? "기록과 감정 카드를 안전하게 보관하기 위해 필수 동의 항목을 확인해 주세요."
+    : registerMode
+      ? "하루 한 편의 기록으로 나만의 감정 카드를 모아 보세요."
+      : "남겨 둔 하루의 기록과 감정 카드를 내 계정에서 이어 보세요.";
+  const modeSwitch = consentRequired
+    ? ""
+    : `<div class="account-switch" role="group" aria-label="계정 시작 방식"><button type="button"${registerMode ? ' id="account-toggle"' : ""} class="account-tab" aria-pressed="${!registerMode}" ${busy ? "disabled" : ""}>로그인</button><button type="button"${registerMode ? "" : ' id="account-toggle"'} class="account-tab" aria-pressed="${registerMode}" ${busy ? "disabled" : ""}>회원가입</button></div>`;
+  const fields = consentRequired
+    ? ""
+    : `<div class="account-fields"><label class="account-field"><span class="account-label">아이디</span><input name="loginId" autocomplete="username" placeholder="${registerMode ? "영문 소문자·숫자 4~32자" : "아이디를 입력해 주세요"}" value="${E(accountFormDraft.loginId)}" required></label>${registerMode ? `<label class="account-field"><span class="account-label">이메일</span><input name="email" type="email" autocomplete="email" placeholder="name@example.com" value="${E(accountFormDraft.email)}" required></label>` : ""}<label class="account-field"><span class="account-label">비밀번호</span><input name="password" type="password" autocomplete="${passwordAuto}" placeholder="${registerMode ? "비밀번호 8자 이상" : "비밀번호를 입력해 주세요"}" required></label></div>`;
+  const consents =
+    registerMode || consentRequired
+      ? `<div class="consent-group" role="group" aria-labelledby="consent-group-title"><div class="consent-group-head"><strong id="consent-group-title">개인정보 및 민감정보 처리 동의</strong><small>필수 항목에 동의하면 기록 저장과 감정 읽기를 이용할 수 있어요</small></div><div class="consent-list">${consentPolicies.map((p) => `<div class="consent-card"><label class="consent-item"><input type="checkbox" name="consent:${E(p.code)}" ${p.is_required ? "required" : ""} ${isConsentChecked(p) ? "checked" : ""}><span class="consent-copy"><span class="consent-title-row"><strong>${E(p.title)}</strong><em class="consent-badge ${p.is_required ? "is-required" : "is-optional"}">${p.is_sensitive ? `${p.is_required ? "필수" : "선택"} · 민감정보` : p.is_required ? "필수" : "선택"}</em></span><small>${E(p.summary)}</small></span></label><details class="consent-details"><summary>동의 내용 보기</summary><div class="consent-details-body"><p>${E(p.purpose)}</p><p>${E(p.items)}</p><p>${E(p.retention_period)}</p><p>${E(p.refusal_notice)}</p></div></details></div>`).join("")}</div></div>`
+      : "";
+  const secondaryActions = consentRequired
+    ? `<div class="account-secondary-actions">${consentManualEdit ? `<button id="account-consent-cancel" type="button" class="quiet" ${busy ? "disabled" : ""}>설정으로 돌아가기</button>` : ""}<button id="account-toggle" type="button" class="quiet" ${busy ? "disabled" : ""}>로그아웃</button></div>`
+    : "";
+  document.title = `${consentRequired ? "이용 동의" : registerMode ? "회원가입" : "로그인"} · 오늘의 모먼트`;
+  app.innerHTML = `<div class="shell account-shell"><main id="main-content" class="workspace account-workspace"><div class="account-stage"><section class="panel account-panel" aria-labelledby="account-heading"><div class="account-brand" aria-label="오늘의 모먼트"><span class="brand-dot" aria-hidden="true"></span><span class="brand-word">moment</span><span class="account-brand-sub">오늘의 모먼트</span></div>${modeSwitch}<div class="account-head"><h1 id="account-heading">${heading}</h1><p class="account-subcopy">${subcopy}</p></div><form id="account-form">${fields}${consents}<p class="account-alert" role="alert">${E(accountError)}</p><button type="submit" class="primary account-submit" ${busy ? "disabled" : ""}>${consentRequired ? "동의하고 계속" : registerMode ? "가입하기" : "로그인"}</button></form>${secondaryActions}</section></div></main></div>`;
 
   const cancelBtn = app.querySelector("#account-consent-cancel");
   if (cancelBtn) {
