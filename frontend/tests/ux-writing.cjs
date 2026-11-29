@@ -30,7 +30,7 @@ const { executablePath, reveal } = require('./browser-runtime.cjs');
 
       // Limit guidance: seed N real records into the stored snapshot, then reload so the app validates and restores them.
       assert.ok((await page.locator('#privacy').innerText()).includes('최대 30편'));
-      await page.waitForFunction(() => document.querySelector('#save-status')?.textContent === '초안 저장됨');
+      await page.waitForFunction(() => document.querySelector('#save-status')?.textContent === '임시 보관됨');
       for (const [n, text, level] of [[24, '최대 30편', null], [25, '5편 남았어요', 'near'], [29, '1편 남았어요', 'near'], [30, '보관 한도 30편에 도달했어요', 'full']]) {
         await page.evaluate(n => new Promise((resolve, reject) => {
           const now = new Date().toISOString();
@@ -50,13 +50,12 @@ const { executablePath, reveal } = require('./browser-runtime.cjs');
         assert.equal(await note.getAttribute('data-level'), level);
       }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-      // Full: the shortcut opens settings › 데이터 관리 with focus on its summary.
-      await page.locator('[data-action=backup-manage]').click();
-      await page.waitForFunction(() => DiaryReview.getState().view === 'settings');
-      const details = page.locator('.backup-panel').locator('xpath=ancestor::details[1]');
-      assert.equal(await details.evaluate(el => el.open), true);
-      assert.equal(await details.locator('summary').evaluate(el => el === document.activeElement), true);
+      // Full: the shortcut opens the record list for cleanup (record export was removed).
+      assert.equal(await page.locator('[data-action=backup-manage]').count(), 0);
+      await page.locator('#privacy [data-action=archive-records]').click();
+      await page.waitForFunction(() => DiaryReview.getState().view === 'history' && DiaryReview.getState().archiveTab === 'records');
       // Example mode never shows the real-record warning.
+      await reveal(page, 'settings');
       await reveal(page, 'preview');
       await reveal(page, 'write');
       assert.equal(await page.locator('#privacy').getAttribute('data-level'), null);
@@ -64,6 +63,6 @@ const { executablePath, reveal } = require('./browser-runtime.cjs');
       assert.deepEqual(errors, []);
       await page.close();
     }
-    console.log('PASS: writing prompt rotation without editing draft, 25/29/30 limit guidance, backup shortcut, desktop/mobile');
+    console.log('PASS: writing prompt rotation without editing draft, 25/29/30 limit guidance, cleanup shortcut, desktop/mobile');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
