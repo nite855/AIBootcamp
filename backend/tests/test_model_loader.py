@@ -12,6 +12,7 @@ from unittest.mock import patch
 from backend.app.ml.intake import EMOTION_IDS, ModelIntakeError, TAXONOMY_VERSION
 from backend.app.ml.predictor import (
     ContractMockPredictor,
+    ModelNotReadyError,
     RecordEmotionPredictor,
     create_predictor,
     load_and_verify_manifest,
@@ -72,7 +73,7 @@ class ModelLoaderTests(unittest.TestCase):
 
     def test_create_predictor_requires_model_unless_explicit_mock_mode(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
-            with self.assertRaises(FileNotFoundError):
+            with self.assertRaises(ModelNotReadyError):
                 create_predictor()
 
         with patch.dict(os.environ, {"EMOTION_MOCK_MODE": "1"}, clear=True):
@@ -130,7 +131,7 @@ class ModelLoaderTests(unittest.TestCase):
                 return FakeBatch({"input_ids": tokens})
 
         class FakeModel:
-            output_values = [2.0] + [0.0] * 9
+            output_values = [2.0] + [0.0] * 8
 
             @classmethod
             def from_pretrained(cls, _path: Path, **kwargs: object) -> "FakeModel":
@@ -177,11 +178,11 @@ class ModelLoaderTests(unittest.TestCase):
 
             # Verify probabilities mode does NOT apply a second softmax
             _write_valid_checkpoint_dir(ckpt, output_kind="probabilities", max_length=16)
-            FakeModel.output_values = [0.55] + [0.05] * 9
+            FakeModel.output_values = [0.6] + [0.05] * 8
             with patch.dict(sys.modules, {"torch": fake_torch, "transformers": fake_transformers}):
                 prob_predictor = RecordEmotionPredictor(checkpoint=ckpt, device="cpu")
                 prob_res = prob_predictor.predict_record("짧은 기록")
-                self.assertAlmostEqual(prob_res["probabilities"]["pos_1"], 0.55, places=9)
+                self.assertAlmostEqual(prob_res["probabilities"]["pos_1"], 0.6, places=9)
 
 
 if __name__ == "__main__":

@@ -184,3 +184,62 @@ class RecordsAndCardsTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(overflow.status_code, 409)
         self.assertEqual(overflow.json()["code"], "MAX_RECORDS_REACHED")
+
+    async def test_analysis_rejects_wrong_body_and_version(self) -> None:
+        created = await self.client.request(
+            "POST", "/api/records", headers=self.user_a_headers,
+            json_body={"record_id": "guarded", "text": "원문입니다.", "record_date": "2026-11-29"},
+        )
+        self.assertEqual(created.status_code, 201)
+        for version, text, code in (
+            (2, "원문입니다.", "RECORD_VERSION_CONFLICT"),
+            (1, "다른 원문입니다.", "RECORD_TEXT_MISMATCH"),
+        ):
+            result = await self.client.request(
+                "POST", "/api/analyze", headers=self.user_a_headers,
+                json_body={"record_id": "guarded", "version": version,
+                           "text": text, "request_id": "guard"},
+            )
+            self.assertEqual(result.status_code, 409)
+            self.assertEqual(result.json()["code"], code)
+        self.mock_predictor.predict_record.assert_not_called()
+
+    async def test_update_rejects_stale_expected_version(self) -> None:
+        await self.client.request(
+            "POST", "/api/records", headers=self.user_a_headers,
+            json_body={"record_id": "guarded", "text": "원문입니다.", "record_date": "2026-11-29"},
+        )
+        for expected, status in ((1, 200), (1, 409)):
+            result = await self.client.request(
+                "PUT", "/api/records/guarded", headers=self.user_a_headers,
+                json_body={"text": "새 원문입니다.", "expected_version": expected},
+            )
+            self.assertEqual(result.status_code, status)
+
+    async def test_same_day_creation_requires_updating_existing_record(self) -> None:
+        for record_id, expected in (("day-first",201),("day-second",409)):
+            response = await self.client.request("POST", "/api/records", headers=self.user_a_headers,
+                json_body={"record_id":record_id,"text":"하루의 기록", "record_date":"2026-11-29"})
+            self.assertEqual(response.status_code,expected)
+        self.assertEqual(response.json()["code"],"RECORD_DATE_CONFLICT")
+
+    async def test_stale_session_cannot_overwrite_a_new_record_version(self) -> None:
+        from sqlalchemy import select
+        from sqlalchemy.orm.exc import StaleDataError
+        from backend.app.db.models import DiaryRecord
+        from backend.app.db.session import get_session_factory
+
+        await self.client.request(
+            "POST", "/api/records", headers=self.user_a_headers,
+            json_body={"record_id": "guarded", "text": "원문입니다.", "record_date": "2026-11-29"},
+        )
+        with get_session_factory()() as older, get_session_factory()() as newer:
+            stale = older.scalar(select(DiaryRecord).where(DiaryRecord.client_record_id == "guarded"))
+            current = newer.get(DiaryRecord, stale.id)
+            current.text = "새 원문입니다."
+            current.version += 1
+            newer.commit()
+            stale.analysis_status = "error"
+            with self.assertRaises(StaleDataError):
+                older.commit()
+            older.rollback()

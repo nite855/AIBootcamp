@@ -86,12 +86,19 @@
             probabilities: Object.fromEntries(CardexCore.IDS.map((id, j) => {
               if (i === EXAMPLE_TIE) return [id, j < 2 ? 0.35 : 0.3 / (CardexCore.IDS.length - 2)];
               const slot = exampleSlot(i);
-              const score = i === EXAMPLE_BLANK ? 0.2 : [0.45, 0.75, 0.95][Math.floor(slot / CardexCore.IDS.length) % 3];
+              const score = i === EXAMPLE_BLANK ? 0.2 : (serverMode ? [0.25, 0.5, 0.85] : [0.45, 0.75, 0.95])[Math.floor(slot / CardexCore.IDS.length) % 3];
               return [id, j === slot % CardexCore.IDS.length ? score : (1 - score) / (CardexCore.IDS.length - 1)];
             })),
           },
     };
   });
+  if (serverMode) {
+    for (const record of examples) {
+      if (record.analysis.status === 'valid') {
+        Object.assign(record.analysis, MomentBackend.evaluateCardProbabilities(record.analysis.probabilities));
+      }
+    }
+  }
   const activeRecords = () =>
     state.mode === "example" ? examples : state.sessions;
   const compareRecords = (a, b) => b.recordDate.localeCompare(a.recordDate) || (b.createdAt || "").localeCompare(a.createdAt || "");
@@ -315,6 +322,7 @@
     if (region) region.textContent = state.status;
   }
   function render(focus = false) {
+    if (accountScreen()) return;
     // The "분석 대기" panel after a save only lives on that card page (share-view.js showWait).
     if (state.view !== "entry") state.pendingReveal = null;
     // Leaving statistics resets its entry motion, so coming back draws the charts again.
@@ -324,6 +332,24 @@
     const selection = ["record-search", "diary-text"].includes(focusedId) ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
     const openDetails = new Set([...app.querySelectorAll("details[open] > summary")].map(el => el.textContent));
     app.innerHTML = `<div class="shell"><div class="app-scenery" aria-hidden="true"></div><header>${mainNavigation()}</header><main id="main-content" class="workspace ${state.view === "write" ? "write-workspace" : ""}" data-view="${state.view}" data-tab="${currentTab()}">${state.view === "write" ? homeView() : panel()}</main><dialog id="card-modal" class="card-modal" aria-labelledby="card-modal-title"></dialog><dialog id="info-dialog" class="read-dialog" aria-labelledby="info-title"><h2 id="info-title"></h2><p id="info-copy"></p><div class="row"><button type="button" class="quiet" data-next-prompt hidden>다른 질문</button><button type="button" class="quiet" data-close-info>닫기</button></div></dialog><dialog id="confirm-dialog" class="read-dialog" aria-labelledby="confirm-title"><h2 id="confirm-title">삭제 확인</h2><p id="confirm-copy"></p><div class="row"><button type="button" class="quiet" data-confirm="cancel" autofocus>취소</button><button type="button" class="primary" data-confirm="accept">삭제</button></div></dialog><dialog id="read-full-dialog" class="read-dialog" aria-labelledby="full-title"><div class="full-heading"><div><p class="full-date muted"></p><h2 id="full-title">그날의 기록</h2></div><form method="dialog"><button type="submit" class="quiet">닫기</button></form></div><div class="full-text" tabindex="0"></div></dialog><div><p id="feedback" class="status ${state.error ? "error" : ""}">${E(state.status)}</p><footer><span>EVERY DAY IS A LITTLE ART.</span><span>나만의 속도로 기록해요 ✧</span></footer></div></div>`;
+    if (serverMode) {
+      app.innerHTML = app.innerHTML
+        .replaceAll('AI 감정 읽기는 아직 연결 전이에요', '감정 읽기 결과는 계정에 보관돼요')
+        .replaceAll('AI 감정 읽기는 아직 연결 전이라 실제 기록의 카드는 봉인해 두어요', '실제 기록은 계정에 저장하고 AI가 감정을 읽어요')
+        .replaceAll('기록은 이 브라우저에만 보관돼요. 계정·동기화·서버 백업은 없어요', '기록과 카드는 내 계정에 보관돼요')
+        .replaceAll('1단계 30~60% · 2단계 60~90% · 3단계 90% 이상', '1단계 1/3 이하 · 2단계 1/3 초과~2/3 이하 · 3단계 2/3 초과');
+      if (state.view === 'settings') {
+        const controls = document.createElement('div');
+        controls.className = 'pref-group';
+        controls.innerHTML = '<button class="quiet" data-action="account-logout">로그아웃</button><button class="quiet" data-action="account-import">기존 기록 가져오기</button><button class="quiet" data-action="account-consents">동의 관리</button><button class="quiet danger" data-action="account-withdraw">회원 탈퇴</button>';
+        app.querySelector('.prefs-panel')?.append(controls);
+      }
+      if (state.view === 'entry' && ['error', 'pending'].includes(currentRecord()?.analysis.status)) {
+        const retry = document.createElement('button');
+        retry.className = 'secondary'; retry.dataset.action = 'retry-analysis'; retry.textContent = '감정 읽기 다시 시도';
+        app.querySelector('.record-panel')?.append(retry);
+      }
+    }
     speakStatus();
     // A new screen opens at the top: the window kept the previous screen's scroll, so phones could open a
     // card page with the card's top cut off (2026-11-24). Re-renders of the same screen keep their scroll.
@@ -489,6 +515,7 @@
     const popover = opener?.closest('[popover]');
     if (popover) { opener = app.querySelector(`[popovertarget="${popover.id}"]`); popover.hidePopover(); opener?.focus(); }
     if (["delete-all", "preview"].includes(a)) hideUndo(); // Undo never crosses a bulk delete or mode switch.
+    if (await accountAction(a)) return;
     if (await benchmarkAction(a)) return;
     if (await shareAction(a)) return;
     if(a==='storage-details'){openInfo('저장 오류',lastStorageError || storageMessage,app.querySelector('[data-action=storage-details]'));return;}
@@ -895,7 +922,7 @@
     document.getElementById("announcer").textContent="화면 디자인을 적용했어요.";
   });
   render();
-  void restore();
+  void (serverMode ? accountRestore() : restore());
   window.DiaryReview = Object.freeze({
     getState: () => structuredClone(state),
     isReady: () => !loading,

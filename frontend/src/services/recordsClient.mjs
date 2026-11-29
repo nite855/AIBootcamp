@@ -1,4 +1,5 @@
 import { ApiError, authorizedFetch } from "./authClient.mjs";
+import { evaluateCardProbabilities, CARD_POLICY_VERSION } from "../domain/cardPolicy.mjs";
 
 function mapAnalysisFromServer(analysis) {
   if (!analysis || analysis.status === "pending") {
@@ -12,13 +13,21 @@ function mapAnalysisFromServer(analysis) {
       message: analysis.message || "분석을 완료하지 못했어요.",
     };
   }
+  if (analysis.status !== 'valid' || analysis.truncated !== false ||
+      analysis.card_policy_version !== CARD_POLICY_VERSION) {
+    throw new ApiError(200, 'INVALID_RESPONSE', '분석 결과 형식을 확인할 수 없어요.');
+  }
+  const card = evaluateCardProbabilities(analysis.probabilities);
+  if (card.card_key !== analysis.card_key || card.card_stage !== analysis.card_stage) {
+    throw new ApiError(200, 'INVALID_RESPONSE', '카드 결과가 일치하지 않아요.');
+  }
   return {
     status: "valid",
     version: analysis.version,
     taxonomy_version: analysis.taxonomy_version,
     model_version: analysis.model_version || "unknown",
     probabilities: analysis.probabilities,
-    truncated: false,
+    truncated: analysis.truncated,
     dominant_emotion: analysis.dominant_emotion,
     dominant_ratio: analysis.dominant_ratio,
     ties: analysis.ties,
@@ -29,6 +38,11 @@ function mapAnalysisFromServer(analysis) {
 }
 
 export function normalizeServerRecord(row) {
+  if (!row || typeof row.id !== 'string' || typeof row.text !== 'string' ||
+      !Number.isSafeInteger(row.version) || row.version < 1 ||
+      typeof row.record_date !== 'string') {
+    throw new ApiError(200, 'INVALID_RESPONSE', '기록 형식을 확인할 수 없어요.');
+  }
   return {
     id: row.id,
     dbId: row.db_id,
@@ -75,6 +89,9 @@ async function apiJson(url, options = {}, { fetchImpl = globalThis.fetch } = {})
 
 export async function fetchAccountRecords({ fetchImpl = globalThis.fetch } = {}) {
   const data = await apiJson("/api/records", { method: "GET" }, { fetchImpl });
+  if (!Array.isArray(data?.records)) {
+    throw new ApiError(200, 'INVALID_RESPONSE', '기록 목록을 확인할 수 없어요.');
+  }
   return {
     records: Array.isArray(data?.records) ? data.records.map(normalizeServerRecord) : [],
     totalCount: data?.total_count ?? 0,
@@ -104,7 +121,7 @@ export async function createAccountRecord(
 
 export async function updateAccountRecord(
   recordId,
-  { text, recordDate },
+  { text, recordDate, expectedVersion },
   { fetchImpl = globalThis.fetch } = {},
 ) {
   const row = await apiJson(
@@ -114,6 +131,7 @@ export async function updateAccountRecord(
       body: JSON.stringify({
         text,
         record_date: recordDate,
+        ...(expectedVersion === undefined ? {} : { expected_version: expectedVersion }),
       }),
     },
     { fetchImpl },

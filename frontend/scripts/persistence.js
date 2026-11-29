@@ -36,10 +36,19 @@ function schedulePersist() {
 async function persist() {
   clearTimeout(persistTimer);
   const savingGeneration = generation;
+  const savingAccount = typeof serverMode !== 'undefined' && serverMode ? accountEpoch : null;
   showStorage('임시 보관 중');
   try {
     if (!storeReady) throw Error('저장소를 사용할 수 없어요. 재시도하거나 내용을 복사해 주세요.');
-    await storage.save(snapshot());
+    if (typeof serverMode !== "undefined" && serverMode) {
+      if (!accountUser) throw Error("로그인이 필요해요.");
+      if (DiaryCore.lengthState(state.text).level === 'over') throw Error('초안이 10,000자를 넘어 임시 보관하지 못했어요. 원문은 화면에 남아 있어요.');
+      if (state.text.includes('\0')) throw Error('읽을 수 없는 문자가 있어 초안을 보관하지 못했어요.');
+      if (!accountDraftStore) throw Error('초안 저장소를 사용할 수 없어요. 현재 내용을 복사해 주세요.');
+      const epoch = accountEpoch;
+      await accountDraftStore.save({text:state.text, date:state.date, currentEntryId:state.currentEntryId});
+      if (epoch !== accountEpoch) return false;
+    } else await storage.save(snapshot());
     savedGeneration = Math.max(savedGeneration, savingGeneration);
     if (state.status === lastStorageError) {
       state.error = false;
@@ -52,6 +61,7 @@ async function persist() {
     showStorage(generation === savedGeneration ? '임시 보관됨' : '임시 보관 중');
     return true;
   } catch (error) {
+    if (savingAccount !== null && savingAccount !== accountEpoch) return false;
     lastStorageError = error.message;
     state.error = true;
     state.status = error.message;

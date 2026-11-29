@@ -167,6 +167,8 @@ class DiaryRecord(Base):
 
     user: Mapped["User"] = relationship(back_populates="diary_records")
 
+    __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
+
 
 class CollectedCard(Base):
     __tablename__ = "collected_cards"

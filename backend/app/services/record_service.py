@@ -1,5 +1,7 @@
 """Account-scoped persistence for diary records, emotion analysis snapshots, and collected cards."""
 
+from datetime import date, datetime, timezone
+
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
@@ -55,6 +57,11 @@ def _clear_analysis_fields(row: DiaryRecord) -> None:
     row.error_message = None
 
 
+def _utc_timestamp(value: datetime) -> datetime:
+    # SQLite drops timezone metadata for UTC values stored by utc_now().
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
 def serialize_record(row: DiaryRecord) -> DiaryRecordOut:
     if row.analysis_status == "valid":
         analysis = RecordAnalysisOut(
@@ -91,8 +98,8 @@ def serialize_record(row: DiaryRecord) -> DiaryRecordOut:
         record_date=row.record_date,
         version=row.version,
         favorite=row.favorite,
-        created_at=row.created_at,
-        updated_at=row.updated_at,
+        created_at=_utc_timestamp(row.created_at),
+        updated_at=_utc_timestamp(row.updated_at),
         analysis=analysis,
     )
 
@@ -177,13 +184,26 @@ def _get_user_record(db: Session, user: User, client_record_id: str) -> DiaryRec
             DiaryRecord.user_id == user.id,
             DiaryRecord.client_record_id == client_record_id,
         )
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if row is None:
         raise RecordServiceError(404, "RECORD_NOT_FOUND", "기록을 찾을 수 없습니다.")
     return row
 
 
+def _check_record_date(db: Session, user: User, record_date: date, record_id: str) -> None:
+    existing = db.scalar(select(DiaryRecord.id).where(
+        DiaryRecord.user_id == user.id,
+        DiaryRecord.record_date == record_date,
+        DiaryRecord.client_record_id != record_id,
+    ).limit(1))
+    if existing is not None:
+        raise RecordServiceError(409, "RECORD_DATE_CONFLICT", "이 날짜의 기록이 이미 있어요. 다시 불러와 주세요.")
+
+
 def create_record(db: Session, user: User, payload: RecordCreateRequest) -> DiaryRecordOut:
+    db.scalar(select(User).where(User.id == user.id).with_for_update())
     existing = db.scalar(
         select(DiaryRecord).where(
             DiaryRecord.user_id == user.id,
@@ -204,6 +224,7 @@ def create_record(db: Session, user: User, payload: RecordCreateRequest) -> Diar
             f"기록은 계정당 최대 {max_records}편까지 보관할 수 있습니다.",
         )
 
+    _check_record_date(db, user, payload.record_date, payload.record_id)
     now = utc_now()
     row = DiaryRecord(
         user_id=user.id,
@@ -225,11 +246,16 @@ def create_record(db: Session, user: User, payload: RecordCreateRequest) -> Diar
 def update_record(
     db: Session, user: User, client_record_id: str, payload: RecordUpdateRequest
 ) -> DiaryRecordOut:
+    db.scalar(select(User).where(User.id == user.id).with_for_update())
     row = _get_user_record(db, user, client_record_id)
+    if payload.expected_version is not None and row.version != payload.expected_version:
+        raise RecordServiceError(409, "RECORD_VERSION_CONFLICT", "기록이 변경됐어요. 내용을 보관하고 다시 불러와 주세요.")
     old_card_key = row.card_key if row.analysis_status == "valid" else None
 
     row.text = payload.text
     if payload.record_date is not None:
+        if payload.record_date != row.record_date:
+            _check_record_date(db, user, payload.record_date, client_record_id)
         row.record_date = payload.record_date
     row.version += 1
     row.updated_at = utc_now()
@@ -466,8 +492,10 @@ def persist_analysis_for_record(
             DiaryRecord.client_record_id == client_record_id,
         )
     )
-    if row is None or row.version != expected_version:
-        return
+    if row is None:
+        raise RecordServiceError(404, "RECORD_NOT_FOUND", "기록을 찾을 수 없습니다.")
+    if row.version != expected_version:
+        raise RecordServiceError(409, "RECORD_VERSION_CONFLICT", "기록 버전이 변경되었습니다.")
 
     old_card_key = row.card_key if row.analysis_status == "valid" else None
 

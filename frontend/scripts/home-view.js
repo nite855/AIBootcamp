@@ -18,6 +18,7 @@ function charCount() {
 function limitNotice() {
   // Demo mode: the editor below the example cards still writes the real diary (2026-11-24 critique).
   if (state.mode === "example") return `<p id="privacy" class="muted privacy-note example-note">시연 모드예요 · 여기에 쓰는 글은 예시가 아니라 이 브라우저의 실제 기록장에 저장돼요</p>`;
+  if (serverMode) return `<p id="privacy" class="muted privacy-note">내 계정에 보관돼요 · 최대 ${accountMaxRecords}편 · 초안은 이 기기에 보관돼요</p>`;
   const s = DiaryCore.recordLimitState(state.mode === "real" ? state.sessions.length : 0);
   if (s.level === "full") return `<p id="privacy" class="privacy-note limit-note" data-level="full">보관 한도 30편에 도달했어요. 새 기록은 정리한 뒤에 남길 수 있어요. ${btn("archive-records", "지난 기록 정리하기")}</p>`;
   if (s.level === "near") return `<p id="privacy" class="privacy-note limit-note" data-level="near">이 브라우저에만 보관돼요 · <strong>${s.remaining}편 남았어요</strong> (최대 30편)</p>`;

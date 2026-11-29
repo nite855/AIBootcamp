@@ -3,7 +3,9 @@
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy.orm.exc import StaleDataError
 
 from backend.app.api.analyze import router as analyze_router
 from backend.app.api.auth import router as auth_router
@@ -43,6 +45,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
+async def stale_record_response(request: Request, error: StaleDataError) -> JSONResponse:
+    return JSONResponse(status_code=409, content={
+        "detail": "기록이 변경됐어요. 현재 내용을 보관하고 다시 불러와 주세요.",
+        "code": "RECORD_VERSION_CONFLICT",
+    })
+
+
 def create_app() -> FastAPI:
     application = FastAPI(
         title="오늘의 모먼트 API",
@@ -52,6 +61,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     application.include_router(health_router)
+    application.add_exception_handler(StaleDataError, stale_record_response)
     application.include_router(auth_router)
     application.include_router(records_router)
     application.include_router(analyze_router)

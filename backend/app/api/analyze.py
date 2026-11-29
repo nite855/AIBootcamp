@@ -17,7 +17,9 @@ from backend.app.schemas.analysis import (
     ErrorResponse,
 )
 from backend.app.services.card_policy import evaluate_card
-from backend.app.services.record_service import persist_analysis_for_record
+from backend.app.services.record_service import (
+    RecordServiceError, _get_user_record, persist_analysis_for_record,
+)
 
 router = APIRouter(prefix="/api", tags=["analysis"])
 
@@ -43,6 +45,15 @@ def analyze(
             "MODEL_NOT_READY",
             payload.request_id,
         )
+
+    try:
+        record = _get_user_record(db, current_user, payload.record_id)
+        if record.version != payload.version:
+            return _error_json(409, "기록 버전이 변경되었습니다.", "RECORD_VERSION_CONFLICT", payload.request_id)
+        if record.text != payload.text:
+            return _error_json(409, "저장된 원문과 다릅니다.", "RECORD_TEXT_MISMATCH", payload.request_id)
+    except RecordServiceError as error:
+        return _error_json(error.status_code, str(error), error.code, payload.request_id)
 
     try:
         raw_result = predictor.predict_record(payload.text)

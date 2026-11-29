@@ -1,8 +1,27 @@
 # 오늘의 모먼트
 
-Diary Simple v3를 메인 프론트로 사용하는 일기·감정 카드 프로젝트입니다. 프론트는 기록 작성·보관함·돌아보기·캐릭터 도감·테마와 예시 카드를 제공합니다. Lemon & Cocoa 기본 테마와 3D 감정 카드, 카드 뒤집기·확대 읽기를 제공합니다. 실제 기록과 초안은 메인 전용 IndexedDB에 보관되며 새로고침 후 복원됩니다. 계정·기기 간 동기화·서버 백업은 제공하지 않습니다.
+최신 `frontend`의 오늘의 모먼트 화면에 `dev-taegyuheo`의 인증·필수 동의·계정별 기록·9감정 분석 API를 연결한 `dev-merge` 통합본입니다. 기록은 서버에 저장하고 초안은 계정별 IndexedDB에 보관합니다. 파일로 직접 여는 단독 HTML은 기존 로컬 시연 기능을 사용합니다.
 
-기존 FastAPI 백엔드는 로컬 KcELECTRA 체크포인트로 한국어 문장을 `분노`, `슬픔`, `불안`, `상처`, `당황`, `기쁨` 중 하나로 분류합니다. 프론트의 10감정 체계와 기존 6감정 API는 아직 연결하지 않았습니다. 실제 글은 프론트에서 분석 대기로 표시되며 예시 모드에서만 분석된 카드를 확인할 수 있습니다.
+## 통합본 실행
+
+```powershell
+npm --prefix frontend ci
+npm --prefix frontend run build
+```
+
+API는 `backend.app.main:app`으로 실행합니다. 로컬 개발에서는 `npm --prefix frontend run dev`로 UI를 열고 `/api` 프록시를 사용합니다. 기본 UI 포트는 5173, API 포트는 8000입니다.
+
+```powershell
+pip install -r backend/requirements.txt
+$env:EMOTION_MODEL_DIR = 'C:\path\to\ensemble-root'
+uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+```
+
+모델 루트에는 `ensemble_seed42/ensemble.json`과 `weighted_CE_seed42`, `weighted_RDrop_seed42`의 설정·토크나이저·`best_checkpoint/model.pt`가 필요합니다. 실제 모델 없이 계약을 검증할 때는 `EMOTION_MOCK_MODE=1`을 명시합니다. 실제 분석 검증에는 0을 사용합니다.
+
+Docker는 `.env.example`의 DB·인증 설정과 실제 `EMOTION_MODEL_PATH`를 준비한 뒤 `docker compose up -d --build`로 실행합니다. Nginx가 UI와 `/api`를 같은 출처에서 제공합니다. `backend.main:app`은 이전 6감정 MVP 진입점입니다.
+
+통합 검증은 `python -m unittest discover -s backend/tests -v`, `node --test frontend/tests/*.test.cjs`, `node frontend/tests/backend-integration.cjs`를 사용합니다. 브라우저 검사의 `CARDEX_TEST_URL`을 통합 서버로, `CARDEX_CHROMIUM`을 사용할 Chromium 브라우저 경로로 설정할 수 있습니다. 계약 테스트 계정과 검증용 DB를 사용하세요.
 
 ## 프로젝트 구조
 
@@ -106,7 +125,7 @@ $model = "C:\path\to\checkpoint"
 docker run --rm -p 8000:8000 -v "${model}:/models/checkpoint:ro" emotion-mvp
 ```
 
-## API
+## 이전 6감정 MVP API 참고
 
 `POST /api/analyze`
 

@@ -28,6 +28,12 @@ class AppMainTests(unittest.IsolatedAsyncioTestCase):
         await self.enterAsyncContext(app.router.lifespan_context(app))
 
         self.access_token = await self._register_consented_user()
+        for record_id in ("r1", "r-valid"):
+            status, _ = await self.request("POST", "/api/records", {
+                "record_id": record_id, "text": "오늘의 기록", "record_date": "2026-11-29" if record_id == "r1" else "2026-11-28"
+            }, token=self.access_token)
+            self.assertEqual(status, 201)
+
 
     async def asyncTearDown(self) -> None:
         reset_db_engine()
@@ -171,6 +177,9 @@ class AppMainTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(content)["code"], "INVALID_MODEL_OUTPUT")
 
     async def test_truncated_model_result_returns_unissuable_200(self) -> None:
+        status, _ = await self.request("PUT", "/api/records/r1", {"text": "긴 기록"}, token=self.access_token)
+        self.assertEqual(status, 200)
+
         mock_predictor = MagicMock()
         mock_predictor.predict_record.return_value = {
             "model_version": "mock-v1",

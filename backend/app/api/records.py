@@ -116,7 +116,7 @@ def get_record_delete_impact(
         return _error_response(exc)
 
 
-@router.delete("/records")
+@router.delete("/records", response_model=None)
 def remove_all_records(
     confirm_card_deletion: bool = Query(default=False),
     current_user: User = Depends(require_active_consents),

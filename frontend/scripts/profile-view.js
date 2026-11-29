@@ -2,7 +2,10 @@
 // 2026-11-21 F7). Opened from the avatar. Left: 240 profile card (avatar, nickname, days together,
 // records / cards / streak, edit) and a panel-less "설정" menu. Right: the theme panel and one prefs
 // panel (알림 · 시연 모드 · 모든 기록 삭제 · 앱 정보). Included inside the app closure with the other views.
-const profileStorage = (() => { try { return window.localStorage; } catch { return null; } })();
+const profileStorage = (() => { try { return {
+  getItem: key => window.localStorage.getItem(serverMode ? key + ':' + (accountUser?.id || 'guest') : key),
+  setItem: (key, value) => window.localStorage.setItem(serverMode ? key + ':' + (accountUser?.id || 'guest') : key, value),
+}; } catch { return null; } })();
 let profile = MomentProfile.load(profileStorage);
 let profileSection = "theme"; // menu item shown as selected (Figma: white pill)
 const PROFILE_SECTIONS = [["theme", "테마"], ["notice", "알림"], ["records", "기록"], ["data", "데이터"], ["about", "정보"]];
